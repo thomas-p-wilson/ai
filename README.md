@@ -2,6 +2,14 @@
 
 Claude Code skills. Each subdirectory under `.claude/skills/` is one skill (a `SKILL.md` plus any supporting files); Claude Code reads a skill's frontmatter `description` to decide when to trigger it.
 
+## Install
+
+```
+curl -fsSL https://raw.githubusercontent.com/thomas-p-wilson/ai/master/install.sh | bash
+```
+
+Symlinks every skill in `.claude/skills/` into `~/.claude/skills/` (so they trigger from any project) and installs a `ralph` command on `PATH`. Safe to re-run. Run locally as `./install.sh` from a checkout to skip the clone.
+
 ## Skills
 
 ### Feature pipeline — new features/products
