@@ -1,0 +1,20 @@
+{
+  "your-org/service-api": {
+    "pagerdutyServiceIds": [
+      "PXXXXXXX"
+    ],
+    "dynatraceServiceIds": [
+      "SERVICE-ABC123"
+    ],
+    "jiraBoards": [
+      "BEAN"
+    ]
+  },
+  "your-org/web-app": {
+    "pagerdutyServiceIds": [],
+    "dynatraceServiceIds": [],
+    "jiraBoards": [
+      "WEB"
+    ]
+  }
+}

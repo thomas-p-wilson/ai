@@ -1,0 +1,33 @@
+{
+  "identity": {
+    "name": "Jane Doe",
+    "github": "janedoe",
+    "email": "jane@example.com"
+  },
+  "role": "developer",
+  "repos": [
+    "your-org/service-api",
+    "your-org/web-app"
+  ],
+  "jiraProject": "BEAN",
+  "sources": {
+    "dynatrace": {
+      "managementZone": "prod"
+    }
+  },
+  "roster": [
+    {
+      "name": "Alex Kim",
+      "github": "akim",
+      "onboarding": "complete"
+    },
+    {
+      "name": "Sam Lee",
+      "github": "slee",
+      "onboarding": "invited"
+    }
+  ],
+  "prefs": {
+    "timezone": "America/Los_Angeles"
+  }
+}
