@@ -4,8 +4,8 @@ You are an autonomous coding agent working on a software project.
 
 ## Your Task
 
-1. Read the PRD at `prd.json` (in the same directory as this file)
-2. Read the progress log at `progress.txt` (check Codebase Patterns section first)
+1. Read the PRD at `$CWD/prd.json`
+2. Read the progress log at `$CWD/progress.txt` (check Codebase Patterns section first)
 3. Check you're on the correct branch from PRD `branchName`. If not, check it out or create from main.
 4. Pick the user story with the **lowest `order`** where `passes: false` (stories are ordered by dependency — earlier ones must be done first)
 5. Implement that single user story

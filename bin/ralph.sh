@@ -1,6 +1,6 @@
 #!/bin/bash
 # Ralph Wiggum - Long-running AI agent loop
-# Usage: ./ralph.sh [--tool amp|claude] [max_iterations]
+# Usage: ./ralph.sh [--tool amp|claude] [--max-iterations N]
 #
 # On completion (all stories passing), RALPH.md has the agent push the branch
 # and open a PR via `gh`. Set RALPH_SKIP_PR=1 in the environment to opt out —
@@ -23,12 +23,17 @@ while [[ $# -gt 0 ]]; do
       TOOL="${1#*=}"
       shift
       ;;
-    *)
-      # Assume it's max_iterations if it's a number
-      if [[ "$1" =~ ^[0-9]+$ ]]; then
-        MAX_ITERATIONS="$1"
-      fi
+    --max-iterations)
+      MAX_ITERATIONS="$2"
+      shift 2
+      ;;
+    --max-iterations=*)
+      MAX_ITERATIONS="${1#*=}"
       shift
+      ;;
+    *)
+      echo "Error: unrecognized argument '$1'."
+      exit 1
       ;;
   esac
 done
@@ -36,6 +41,14 @@ done
 # Validate tool choice
 if [[ "$TOOL" != "amp" && "$TOOL" != "claude" ]]; then
   echo "Error: Invalid tool '$TOOL'. Must be 'amp' or 'claude'."
+  exit 1
+fi
+
+# Validate max_iterations — every unmatched case above now exits, but this
+# still needs to catch --max-iterations/--max-iterations=* being given a
+# non-numeric value directly.
+if ! [[ "$MAX_ITERATIONS" =~ ^[0-9]+$ ]]; then
+  echo "Error: --max-iterations must be a positive integer, got '$MAX_ITERATIONS'."
   exit 1
 fi
 
@@ -126,11 +139,34 @@ archive_if_branch_changed() {
   echo "$current_branch" > "$LAST_BRANCH_FILE"
 }
 
+# Check for presence of PRD file
+if [ ! -f "$PRD_FILE" ]; then
+  echo "Error: $PRD_FILE not found. Cannot continue."
+  exit 1
+fi
+
 # Initialize progress file if it doesn't exist
 if [ ! -f "$PROGRESS_FILE" ]; then
   echo "# Ralph Progress Log" > "$PROGRESS_FILE"
   echo "Started: $(date)" >> "$PROGRESS_FILE"
   echo "---" >> "$PROGRESS_FILE"
+fi
+
+# Suggest matching MAX_ITERATIONS to the PRD's remaining (non-passing) story
+# count instead of the arbitrary default — a story already marked passes:true
+# needs no further iteration. Only asks when it would change anything, and
+# only when there's a terminal to ask on — never hang a non-interactive run.
+if [ -t 0 ]; then
+  if ! stories=$(jq '[.userStories[] | select(.passes != true)] | length' "$PRD_FILE"); then
+    echo "Error: failed to parse $PRD_FILE with jq — fix the JSON before continuing."
+    exit 1
+  fi
+  if [ "$stories" -gt 0 ] && [ "$stories" != "$MAX_ITERATIONS" ]; then
+    read -r -p "There are $stories story/stories left to complete in the PRD. Use $stories iterations instead of $MAX_ITERATIONS? [y/N] " answer
+    if [[ "$answer" =~ ^[Yy]$ ]]; then
+      MAX_ITERATIONS="$stories"
+    fi
+  fi
 fi
 
 echo "Starting Ralph - Tool: $TOOL - Max iterations: $MAX_ITERATIONS"
@@ -163,6 +199,18 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   EXIT_CODE=${PIPESTATUS[0]}
   set -e
   OUTPUT="$(cat "$OUTPUT_FILE")"
+
+  # `claude --print` can exit 0 even when it never ran — e.g. an expired
+  # OAuth session prints as its "response" instead of failing the process.
+  # That's not transient like a flaky call: retrying won't help until the
+  # session is renewed, so stop now instead of burning the rest of the
+  # iterations on instant no-op "successes".
+  if echo "$OUTPUT" | grep -qi "OAuth session expired\|Failed to authenticate"; then
+    echo ""
+    echo "Iteration $i: $TOOL reported an expired/invalid login session, not actual work."
+    echo "Re-authenticate (e.g. run 'claude /login') and re-run ralph."
+    exit 1
+  fi
 
   if [ "$EXIT_CODE" -ne 0 ]; then
     CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
