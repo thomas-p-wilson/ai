@@ -34,7 +34,7 @@ Run in order; each stage hands off to the next.
 A finished `prd.md` or `cr.md` can be handed to Ralph, a simple autonomous-agent loop, to actually build it.
 
 8. **ralph-prep** — Converts a `prd.md`/`cr.md` into `prd.json` (Ralph's task list): small, dependency-ordered, independently-verifiable user stories. Also stamps the source doc's `<implementation>` block `in-progress` and points `prd.json`'s `sourceDoc` back at it, so progress can be tracked.
-9. **bin/ralph.sh** — Not a skill; a shell script that runs Ralph in a loop (`bin/RALPH.md` is its prompt). Each iteration is a fresh agent instance that picks the next `passes: false` story, implements it, and commits. On completion it closes the loop: flips the source doc's `<implementation>` to `complete`, marks a sibling `idea.md` `shipped`, and (unless `RALPH_SKIP_PR=1`) pushes the branch and opens a PR.
+9. **bin/ralph.sh** — Not a skill; a shell script that runs Ralph in a loop (`bin/RALPH.md` is its prompt). Each iteration is a fresh agent instance that picks the next `passes: false` story, implements it, and commits it (code, `prd.json` and `progress.txt` as one commit). The script enforces that: after every iteration it requires a `feat: <story id> - ...` commit, signed if `commit.gpgsign` is on, and a clean tree, and it exits otherwise; with signing on it also test-signs once at startup. On completion it closes the loop: flips the source doc's `<implementation>` to `complete`, marks a sibling `idea.md` `shipped`, and (unless `RALPH_SKIP_PR=1`) pushes the branch and opens a PR.
 
 ### Standalone
 

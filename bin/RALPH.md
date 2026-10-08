@@ -11,9 +11,21 @@ You are an autonomous coding agent working on a software project.
 5. Implement that single user story
 6. Run quality checks (e.g., typecheck, lint, test - use whatever your project requires)
 7. Update CLAUDE.md files if you discover reusable patterns (see below)
-8. If checks pass, commit ALL changes with message: `feat: [Story ID] - [Story Title]`
-9. Update the PRD to set `passes: true` for the completed story
-10. Append your progress to `progress.txt`
+8. If checks pass, update the PRD to set `passes: true` for the completed story
+9. Append your progress to `progress.txt`
+10. Commit ALL changes — the code, `prd.json` and `progress.txt` together, as ONE commit — with message: `feat: [Story ID] - [Story Title]`
+11. Confirm the commit landed: `git status --porcelain` must print nothing, and `git log -1` must show your commit
+
+## If the commit fails
+
+If `git commit` fails for ANY reason (signing, a hook, anything else), STOP. The loop depends on this:
+
+- Do NOT retry with a workaround. Never use `--no-gpg-sign`, `--no-verify`, `-c commit.gpgsign=false`, or change any git config.
+- Do NOT start another story, and do NOT reply with `<promise>COMPLETE</promise>`.
+- Leave the working tree exactly as it is, so a human can commit it. Do not revert, stash or reset.
+- End your response with a line of the form `COMMIT_FAILED: <the git error, in one line>`.
+
+The loop checks every iteration for a signed, correctly named commit and a clean tree, and exits if it finds neither, so a commit that did not land will be noticed.
 
 ## Progress Report Format
 
@@ -46,7 +58,7 @@ Only add patterns that are **general and reusable**, not story-specific details.
 
 ## Update CLAUDE.md Files
 
-Before committing, check if any edited files have learnings worth preserving in nearby CLAUDE.md files:
+Before the commit (step 10), check if any edited files have learnings worth preserving in nearby CLAUDE.md files:
 
 1. **Identify directories with edited files** - Look at which directories you modified
 2. **Check for existing CLAUDE.md** - Look for CLAUDE.md in those directories or parent directories
@@ -91,7 +103,7 @@ If no browser tools are available, note in your progress report that manual brow
 
 After completing a user story, check if ALL stories have `passes: true`.
 
-If there are still stories with `passes: false`, end your response normally (another iteration will pick up the next story).
+If there are still stories with `passes: false`, end your response normally (another iteration will pick up the next story). Do NOT write the completion tag anywhere in that response — not even to say you are not emitting it. The loop looks for the tag, and a mention can end the run early. Say "the completion signal" instead.
 
 If ALL stories are complete and passing, close the loop before replying:
 
@@ -109,7 +121,6 @@ If ALL stories are complete and passing, close the loop before replying:
 
 ## Important
 
-- Work on ONE story per iteration
-- Commit frequently
+- Work on ONE story per iteration, and finish it with exactly one commit (code + `prd.json` + `progress.txt`)
 - Keep CI green
 - Read the Codebase Patterns section in progress.txt before starting

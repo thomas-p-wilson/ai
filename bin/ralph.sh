@@ -6,6 +6,11 @@
 # and open a PR via `gh`. Set RALPH_SKIP_PR=1 in the environment to opt out —
 # it'll still update the source CRD/PRD's <implementation> status, just skip
 # the push/PR step.
+#
+# Commits are enforced, not trusted: in a git repo, ralph checks after every
+# iteration that the story was committed (a 'feat: <story id> - ...' commit,
+# signed if commit.gpgsign is on, tree clean) and stops the run if not. If
+# signing is on it also test-signs once at startup.
 
 set -e
 
@@ -86,14 +91,103 @@ else
 fi
 
 # Refuse to start on a dirty tree. Ralph commits ALL changes every iteration
-# (RALPH.md step 8) — pre-existing uncommitted work here would get swept
+# (RALPH.md step 10) — pre-existing uncommitted work here would get swept
 # into its first commit.
+IS_GIT=0
 if git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  IS_GIT=1
   if [ -n "$(git -C "$CWD" status --porcelain)" ]; then
     echo "Error: $CWD has uncommitted changes."
     echo "Ralph commits all changes every iteration — commit or stash your work before starting it."
     exit 1
   fi
+fi
+
+# --- Commit discipline -------------------------------------------------------
+# One story = one commit, and a failed commit must stop the run: the agent
+# can't be trusted to report it (a story whose commit failed used to be marked
+# passes:true anyway, and its work piled up uncommitted across iterations).
+# These helpers back a preflight at startup and a hard check after every
+# iteration. All of it is skipped outside a git repo.
+
+signing_enabled() {
+  [ "$IS_GIT" = 1 ] && [ "$(git -C "$CWD" config --type=bool --get commit.gpgsign 2>/dev/null)" = "true" ]
+}
+
+# Uncommitted changes, ignoring ralph's own bookkeeping paths.
+dirty_files() {
+  git -C "$CWD" status --porcelain -- ':(exclude).last-branch' ':(exclude)archive'
+}
+
+# If commits are configured to be signed, prove signing works *now*. Uses
+# `git commit-tree -S`, so it goes through git's own signing path (GPG, SSH or
+# X.509) and creates only a dangling object — no ref or index changes. A locked
+# key would otherwise fail every commit of the run, one wasted iteration at a time.
+preflight_signing() {
+  signing_enabled || return 0
+  local tree out
+  tree=$(git -C "$CWD" mktree </dev/null) || return 0
+  if out=$(git -C "$CWD" commit-tree -S "$tree" -m "ralph signing preflight" </dev/null 2>&1); then
+    return 0
+  fi
+  echo "Error: commit.gpgsign is on but a test signature failed, so every ralph commit would fail:"
+  echo "$out" | sed 's/^/  /'
+  echo "Unlock your signing key (GPG: run 'echo | gpg --clearsign >/dev/null' in this terminal) and re-run."
+  echo "For a long run, raise default-cache-ttl / max-cache-ttl in ~/.gnupg/gpg-agent.conf."
+  exit 1
+}
+
+# Checks the work since LAST_VERIFIED was committed properly. Prints a list of
+# problems and returns 1 if not. Requires: at least one new commit, one of them
+# titled 'feat: <story id> - ...' for a story id in prd.json, every new commit
+# signed when signing is configured, and a clean working tree.
+verify_commit() {
+  local problems="" mb subjects dirty bad s id found=0
+  local -a revs ids
+  if [ -z "$LAST_VERIFIED" ]; then
+    revs=(HEAD)
+  elif mb=$(git -C "$CWD" merge-base "$LAST_VERIFIED" HEAD 2>/dev/null); then
+    revs=("$mb..HEAD")   # merge-base, so an agent switching branches is judged on its own commits
+  else
+    revs=(-1 HEAD)
+  fi
+
+  subjects=$(git -C "$CWD" log "${revs[@]}" --format=%s 2>/dev/null)
+  if [ -z "$subjects" ]; then
+    problems+="  - no commit was made this iteration"$'\n'
+  else
+    mapfile -t ids < <(jq -r '.userStories[].id' "$PRD_FILE" 2>/dev/null)
+    while IFS= read -r s; do
+      for id in "${ids[@]}"; do
+        if [[ "$s" == "feat: $id - "* ]]; then found=1; fi
+      done
+    done <<<"$subjects"
+    if [ "$found" = 0 ]; then
+      problems+="  - no commit titled 'feat: <story id> - <title>' (latest: $(head -1 <<<"$subjects"))"$'\n'
+    fi
+    if signing_enabled; then
+      bad=$(git -C "$CWD" log "${revs[@]}" --format='%h %G? %s' | awk '$2 !~ /^[GU]$/')
+      if [ -n "$bad" ]; then
+        problems+="  - commit(s) not validly signed (status N = unsigned, B/E/X/Y/R = bad):"$'\n'"$(sed 's/^/      /' <<<"$bad")"$'\n'
+      fi
+    fi
+  fi
+
+  dirty=$(dirty_files)
+  if [ -n "$dirty" ]; then
+    problems+="  - uncommitted changes remain:"$'\n'"$(head -15 <<<"$dirty" | sed 's/^/      /')"$'\n'
+  fi
+
+  [ -z "$problems" ] && return 0
+  printf '%s' "$problems"
+  return 1
+}
+
+if [ "$IS_GIT" = 1 ]; then
+  preflight_signing
+  LAST_VERIFIED=$(git -C "$CWD" rev-parse --verify -q HEAD || true)
+else
+  echo "Note: $CWD is not a git repo — skipping commit checks."
 fi
 
 # Archive the previous run and reset progress.txt if prd.json's branchName
@@ -225,12 +319,41 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   fi
   CONSECUTIVE_FAILURES=0
 
-  # Check for completion signal
-  if echo "$OUTPUT" | grep -q "<promise>COMPLETE</promise>"; then
+  # A failed commit is fatal, never a retry: the cause (locked key, failing
+  # hook) is environmental, so another iteration would only pile more
+  # uncommitted work on top. RALPH.md tells the agent to print COMMIT_FAILED
+  # and stop; the verification below is what actually enforces it.
+  if grep -q '^COMMIT_FAILED:' <<<"$OUTPUT"; then
     echo ""
-    echo "Ralph completed all tasks!"
-    echo "Completed at iteration $i of $MAX_ITERATIONS"
-    exit 0
+    echo "Iteration $i: the agent reported a failed commit:"
+    grep -m1 '^COMMIT_FAILED:' <<<"$OUTPUT" | sed 's/^/  /'
+    echo "Fix the cause, commit the pending work by hand, and re-run ralph."
+    exit 1
+  fi
+
+  if [ "$IS_GIT" = 1 ]; then
+    if ! PROBLEMS=$(verify_commit); then
+      echo ""
+      echo "Iteration $i did not leave a properly committed story — stopping:"
+      printf '%s\n' "$PROBLEMS"
+      echo "Fix the cause (a signing failure is the usual one), commit any pending work by hand, and re-run ralph."
+      exit 1
+    fi
+    LAST_VERIFIED=$(git -C "$CWD" rev-parse HEAD)
+  fi
+
+  # Check for completion signal. The tag must be alone on its own line (an
+  # agent explaining that it is *not* emitting it quotes it mid-sentence — that
+  # once ended a run with 32 stories left), and prd.json must agree that no
+  # story is still open. A signal that prd.json contradicts is ignored.
+  if grep -qx '[[:space:]]*<promise>COMPLETE</promise>[[:space:]]*' <<<"$OUTPUT"; then
+    if OPEN=$(jq '[.userStories[]? | select(.passes != true)] | length' "$PRD_FILE" 2>/dev/null) && [ "$OPEN" = 0 ]; then
+      echo ""
+      echo "Ralph completed all tasks!"
+      echo "Completed at iteration $i of $MAX_ITERATIONS"
+      exit 0
+    fi
+    echo "Ignoring the completion signal: ${OPEN:-prd.json unreadable} story/stories not passing in $PRD_FILE."
   fi
 
   echo "Iteration $i complete. Continuing..."
