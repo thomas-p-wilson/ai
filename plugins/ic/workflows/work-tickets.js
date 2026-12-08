@@ -1,0 +1,741 @@
+export const meta = {
+  name: 'work-tickets',
+  description: 'Implement, review, fix and merge (or escalate) each chosen ticket, one pipeline per ticket, driven by the repo\'s .claude/tickets.json',
+  whenToUse:
+    'Started by /ic:factory with args = { tickets: [12, 34], config: <.claude/tickets.json contents>, repo: { name: "owner/repo", defaultBranch: "main" } }',
+  phases: [
+    { title: 'Implement', detail: 'worktree, branch, code, tests, PR' },
+    { title: 'Review', detail: 'one adversarial reviewer per lens, posting to the PR' },
+    { title: 'Fix', detail: 'address findings, reply to each, get CI green' },
+    { title: 'Verdict', detail: 'CI, findings, acceptance criteria, escalation rules' },
+    { title: 'Merge', detail: 'serialised: update branch on GitHub, CI, merge, clean up; or label for a human' },
+  ],
+}
+
+// Config reference: skills/execution/factory/config.md in this plugin. Agents: agents/*.md.
+
+const NS = 'ic:'
+
+// ---------------------------------------------------------------------------
+// Args and config
+// ---------------------------------------------------------------------------
+
+const tickets = (Array.isArray(args) ? args : (args?.tickets ?? [])).map(Number)
+if (tickets.length === 0 || tickets.some(n => !Number.isInteger(n) || n <= 0)) {
+  throw new Error(`work-tickets expects args { tickets: [<issue numbers>], config, repo }, got tickets ${JSON.stringify(args?.tickets ?? args)}`)
+}
+const REPO = args?.repo?.name
+const BASE = args?.repo?.defaultBranch
+if (typeof REPO !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(REPO) || typeof BASE !== 'string' || !BASE) {
+  throw new Error('work-tickets needs args.repo = { name: "owner/repo", defaultBranch: "<branch>" } (from gh repo view --json nameWithOwner,defaultBranchRef)')
+}
+
+const DEFAULT_LENSES = [
+  {
+    key: 'correctness',
+    focus:
+      'Correctness and fitness for purpose: does the change do what the issue asks, is every acceptance criterion met, are edge cases and error paths handled, and is this the right approach for this codebase?',
+  },
+  {
+    key: 'security',
+    focus:
+      'Security: authentication and authorisation (including any tenant or account isolation), injection, SSRF, path traversal, secrets, unsafe output (XSS, unescaped HTML), and data exposure in responses and logs.',
+  },
+  {
+    key: 'performance',
+    focus:
+      'Performance: N+1 queries, missing indexes for new query shapes, unbounded result sets, work in hot paths or loops, blocking I/O, memory growth, and frontend bundle or render cost.',
+  },
+  {
+    key: 'tests',
+    focus:
+      'Test coverage and quality: is every changed behaviour and important branch tested, would the tests fail if the change were reverted, are they meaningful rather than coverage padding, and are mocks hiding real behaviour?',
+  },
+  {
+    key: 'conventions',
+    focus:
+      'Project conventions: the docs and rules listed under Conventions, documentation updated where behaviour changed, out-of-scope problems filed as new issues rather than fixed inline, and untagged TODOs.',
+  },
+]
+
+const DEFAULT_ESCALATION_RULES = [
+  { name: 'ci', paths: ['.github/workflows/**', '.gitlab-ci.yml', '.circleci/**', 'Jenkinsfile', 'azure-pipelines.yml'] },
+  {
+    name: 'dependencies',
+    paths: [
+      'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock*',
+      'go.mod', 'go.sum', 'Cargo.toml', 'Cargo.lock',
+      'requirements*.txt', 'pyproject.toml', 'poetry.lock', 'uv.lock', 'Pipfile*',
+      'Gemfile*', 'composer.*', 'pom.xml', 'build.gradle*',
+    ],
+  },
+  { name: 'migrations', paths: ['**/migrations/**', '**/migrate/**'] },
+]
+
+const KNOWN_SECTIONS = ['$schema', 'commands', 'conventions', 'worktrees', 'hooks', 'board', 'eligibility', 'review', 'escalation', 'merge', 'models']
+const MODEL_STAGES = ['default', 'implement', 'review', 'fix', 'verdict', 'merge']
+
+/** Applies defaults to the repo's .claude/tickets.json and rejects anything malformed. */
+function resolveConfig(raw) {
+  const errors = []
+  const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+  const obj = (v, path) => {
+    if (v === undefined || v === null) return {}
+    if (!isObj(v)) errors.push(`${path} must be an object`)
+    return isObj(v) ? v : {}
+  }
+  const str = (v, path, def = null) => {
+    if (v === undefined || v === null) return def
+    if (typeof v !== 'string' || !v.trim()) errors.push(`${path} must be a non-empty string`)
+    return typeof v === 'string' && v.trim() ? v : def
+  }
+  const strs = (v, path, def = []) => {
+    if (v === undefined || v === null) return def
+    const ok = Array.isArray(v) && v.every(s => typeof s === 'string' && s.trim())
+    if (!ok) errors.push(`${path} must be an array of non-empty strings`)
+    return ok ? v : def
+  }
+  const bool = (v, path, def) => {
+    if (v === undefined || v === null) return def
+    if (typeof v !== 'boolean') errors.push(`${path} must be true or false`)
+    return typeof v === 'boolean' ? v : def
+  }
+
+  const root = obj(raw, 'config')
+  for (const k of Object.keys(root)) if (!KNOWN_SECTIONS.includes(k)) log(`tickets.json: ignoring unknown section "${k}"`)
+
+  const c = obj(root.commands, 'commands')
+  const commands = { setup: str(c.setup, 'commands.setup'), test: str(c.test, 'commands.test'), check: str(c.check, 'commands.check') }
+
+  const conv = obj(root.conventions, 'conventions')
+  const conventions = { docs: strs(conv.docs, 'conventions.docs', ['CLAUDE.md']), rules: strs(conv.rules, 'conventions.rules') }
+
+  const w = obj(root.worktrees, 'worktrees')
+  const worktrees = {
+    dir: str(w.dir, 'worktrees.dir', '.worktrees').replace(/\/+$/, ''),
+    name: str(w.name, 'worktrees.name', 'issue-{issue}'),
+    branch: str(w.branch, 'worktrees.branch', '{type}/issue-{issue}-{slug}'),
+  }
+  if (!worktrees.name.includes('{issue}')) errors.push('worktrees.name must contain {issue}')
+  if (!worktrees.branch.includes('{issue}')) errors.push('worktrees.branch must contain {issue}')
+  if (worktrees.dir.startsWith('/') || worktrees.dir.split('/').includes('..')) errors.push('worktrees.dir must be a path inside the repo')
+
+  const h = obj(root.hooks, 'hooks')
+  const hooks = {
+    afterWorktreeCreate: strs(h.afterWorktreeCreate, 'hooks.afterWorktreeCreate'),
+    beforeWorktreeRemove: strs(h.beforeWorktreeRemove, 'hooks.beforeWorktreeRemove'),
+  }
+
+  const b = obj(root.board, 'board')
+  const boardType = str(b.type, 'board.type', 'none')
+  let board = { type: 'none' }
+  if (boardType === 'github-project') {
+    const owner = str(b.owner, 'board.owner')
+    if (!owner) errors.push('board.owner is required for a github-project board')
+    if (!Number.isInteger(b.number) || b.number <= 0) errors.push('board.number must be the project number for a github-project board')
+    const cols = obj(b.columns, 'board.columns')
+    board = {
+      type: 'github-project',
+      owner,
+      number: b.number,
+      statusField: str(b.statusField, 'board.statusField', 'Status'),
+      columns: {
+        ready: str(cols.ready, 'board.columns.ready', 'Ready'),
+        inProgress: str(cols.inProgress, 'board.columns.inProgress', 'In progress'),
+        review: str(cols.review, 'board.columns.review', 'In review'),
+        done: str(cols.done, 'board.columns.done', 'Done'),
+      },
+    }
+  } else if (boardType === 'commands') {
+    const cmds = obj(b.commands, 'board.commands')
+    const commandsOut = {}
+    for (const [action, cmd] of Object.entries(cmds)) {
+      if (!['start', 'review', 'ready', 'done', 'add', 'show'].includes(action)) errors.push(`board.commands.${action} is not a board action`)
+      else commandsOut[action] = str(cmd, `board.commands.${action}`)
+    }
+    board = { type: 'commands', commands: commandsOut }
+  } else if (boardType !== 'none') {
+    errors.push(`board.type must be github-project, commands or none, not "${boardType}"`)
+  }
+
+  const r = obj(root.review, 'review')
+  const lenses = DEFAULT_LENSES.map(l => ({ ...l }))
+  for (const [i, o] of (Array.isArray(r.lenses) ? r.lenses : r.lenses == null ? [] : (errors.push('review.lenses must be an array'), [])).entries()) {
+    const path = `review.lenses[${i}]`
+    if (!isObj(o) || typeof o.key !== 'string' || !/^[a-z0-9-]+$/.test(o.key)) {
+      errors.push(`${path} needs a key of lowercase letters, digits and dashes`)
+      continue
+    }
+    const at = lenses.findIndex(l => l.key === o.key)
+    if (o.enabled === false) {
+      if (at >= 0) lenses.splice(at, 1)
+    } else if (typeof o.focus === 'string' && o.focus.trim()) {
+      if (at >= 0) lenses[at] = { key: o.key, focus: o.focus }
+      else lenses.push({ key: o.key, focus: o.focus })
+    } else if (typeof o.append === 'string' && o.append.trim()) {
+      if (at >= 0) lenses[at] = { key: o.key, focus: `${lenses[at].focus} ${o.append}` }
+      else errors.push(`${path} appends to "${o.key}", which isn't a lens; use focus to add a new one`)
+    } else {
+      errors.push(`${path} needs focus, append or enabled: false`)
+    }
+  }
+  if (lenses.length === 0) errors.push('review.lenses removes every lens; at least one must remain')
+
+  const e = obj(root.escalation, 'escalation')
+  const rules = DEFAULT_ESCALATION_RULES.map(x => ({ paths: [], labels: [], ...x }))
+  for (const [i, o] of (Array.isArray(e.rules) ? e.rules : e.rules == null ? [] : (errors.push('escalation.rules must be an array'), [])).entries()) {
+    const path = `escalation.rules[${i}]`
+    if (!isObj(o) || typeof o.name !== 'string' || !o.name.trim()) {
+      errors.push(`${path} needs a name`)
+      continue
+    }
+    const at = rules.findIndex(x => x.name === o.name)
+    if (o.enabled === false) {
+      if (at >= 0) rules.splice(at, 1)
+      continue
+    }
+    const rule = { name: o.name, paths: strs(o.paths, `${path}.paths`), labels: strs(o.labels, `${path}.labels`) }
+    if (rule.paths.length === 0 && rule.labels.length === 0) errors.push(`${path} needs paths, labels or enabled: false`)
+    else if (at >= 0) rules[at] = rule
+    else rules.push(rule)
+  }
+  const escalation = { rules, command: str(e.command, 'escalation.command') }
+
+  const m = obj(root.merge, 'merge')
+  const merge = {
+    enabled: bool(m.enabled, 'merge.enabled', true),
+    method: str(m.method, 'merge.method', 'squash'),
+    deleteBranch: bool(m.deleteBranch, 'merge.deleteBranch', true),
+    humanLabel: str(m.humanLabel, 'merge.humanLabel', 'needs-human'),
+    readyLabel: str(m.readyLabel, 'merge.readyLabel', 'ready-to-merge'),
+  }
+  if (!['squash', 'merge', 'rebase'].includes(merge.method)) errors.push('merge.method must be squash, merge or rebase')
+
+  const mo = obj(root.models, 'models')
+  const models = {}
+  for (const [k, v] of Object.entries(mo)) {
+    if (!MODEL_STAGES.includes(k)) errors.push(`models.${k} is not one of ${MODEL_STAGES.join(', ')}`)
+    else models[k] = str(v, `models.${k}`)
+  }
+
+  if (errors.length > 0) throw new Error(`.claude/tickets.json is invalid:\n- ${errors.join('\n- ')}`)
+  return { commands, conventions, worktrees, hooks, board, lenses, escalation, merge, models }
+}
+
+const CFG = resolveConfig(args?.config)
+
+// ---------------------------------------------------------------------------
+// Prompt building
+// ---------------------------------------------------------------------------
+
+const fill = (template, vars) => template.replace(/\{(\w+)\}/g, (match, k) => (k in vars ? String(vars[k]) : match))
+const code = s => '`' + s + '`'
+const bullets = items => items.map(s => `- ${s}`).join('\n')
+
+const ROOT_NOTE = 'ROOT is the main checkout: `ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"`.'
+const worktreeRel = n => `${CFG.worktrees.dir}/${fill(CFG.worktrees.name, { issue: n })}`
+const worktree = n => `"$ROOT/${worktreeRel(n)}"`
+
+const modelFor = stage => {
+  const m = CFG.models[stage] ?? CFG.models.default
+  return m ? { model: m } : {}
+}
+
+/** How to move a card, given once per prompt; the steps then just name the action. */
+function boardSection(n, actions) {
+  const b = CFG.board
+  if (b.type === 'none') return '## Board\n\nThis repo has no project board: skip every board step.'
+  if (b.type === 'commands') {
+    const lines = actions
+      .filter(a => b.commands[a])
+      .map(a => `- ${a}: ${code(fill(b.commands[a], { issue: a === 'add' ? '<new issue>' : n }))}`)
+    const skipped = actions.filter(a => !b.commands[a])
+    return (
+      '## Board\n\nRun these from the worktree when a step names the action:\n' +
+      (lines.length ? lines.join('\n') : '- (none configured)') +
+      (skipped.length ? `\nNo command is configured for: ${skipped.join(', ')}. Skip those steps.` : '')
+    )
+  }
+  const col = { start: b.columns.inProgress, review: b.columns.review, ready: b.columns.ready, done: b.columns.done }
+  const p = `${b.number} --owner ${b.owner}`
+  return (
+    `## Board\n\nGitHub Project ${b.owner}/${b.number}, single-select field "${b.statusField}". ` +
+    'To move an issue to a column: find its item in ' + code(`gh project item-list ${p} --format json --limit 1000`) +
+    ' (add it first with ' + code(`gh project item-add ${p} --url https://github.com/${REPO}/issues/<N>`) + ' if it is missing), ' +
+    'get the field and option IDs from ' + code(`gh project field-list ${p} --format json`) +
+    ' and the project ID from ' + code(`gh project view ${p} --format json`) + ', then run ' +
+    code('gh project item-edit --id <item> --project-id <project> --field-id <field> --single-select-option-id <option>') + '.\n' +
+    actions
+      .map(a => {
+        if (a === 'add') return `- add: add the new issue to the project with gh project item-add (no column change).`
+        if (a === 'show') return `- show: report issue #${n}'s "${b.statusField}" value from gh project item-list.`
+        return `- ${a}: move issue #${n} to "${col[a]}".`
+      })
+      .join('\n')
+  )
+}
+
+function projectSection(n, { withSetup = false } = {}) {
+  const cmd = (label, c, fallback) => `- ${label}: ${c ? code(c) : fallback}`
+  const lines = [
+    `- Repository: ${REPO}. Pass ${code(`--repo ${REPO}`)} to gh when you aren't in the worktree.`,
+    `- Default branch: ${BASE}`,
+    `- Worktree: ${worktree(n)}. ${ROOT_NOTE} Start every command with ${code(`cd ${worktree(n)} && …`)}; never run git or build commands in $ROOT itself.`,
+    cmd('Test command (before each commit)', CFG.commands.test, "not configured: find the project's unit test command"),
+    cmd('Other checks (before pushing)', CFG.commands.check, "not configured: run the project's lint and type checks if it has them"),
+  ]
+  if (withSetup) {
+    lines.push(`- Branch name: ${code(fill(CFG.worktrees.branch, { issue: n }))} ({type} is fix, feat, chore, docs, perf, refactor, test or ci; {slug} is a few words from the title)`)
+    const setup = [CFG.commands.setup, ...CFG.hooks.afterWorktreeCreate.map(h => fill(h, { issue: n }))].filter(Boolean)
+    lines.push(
+      setup.length
+        ? `- Setup, in the new worktree, in this order (stop if any fails):\n${setup.map(s => `  - ${code(s)}`).join('\n')}`
+        : "- Setup: not configured: install the project's dependencies the way its README says.",
+    )
+  }
+  const conv = []
+  if (CFG.conventions.docs.length) conv.push(`Read the parts of these that apply to what you touch: ${CFG.conventions.docs.map(code).join(', ')}`)
+  conv.push(...CFG.conventions.rules)
+  return `## Project\n\n${lines.join('\n')}\n\n## Conventions\n\n${bullets(conv)}`
+}
+
+function escalationSummary() {
+  const parts = CFG.escalation.rules.map(r =>
+    [r.paths.length ? `${r.name} (${r.paths.join(', ')})` : '', r.labels.length ? `${r.name} (labels: ${r.labels.join(', ')})` : '']
+      .filter(Boolean)
+      .join('; '),
+  )
+  if (CFG.escalation.command) parts.push(`anything ${code(CFG.escalation.command)} flags`)
+  return parts.length ? `Changes matching these escalation rules always go to a human. Make them only when the issue needs them: ${parts.join('; ')}.` : ''
+}
+
+// ---------------------------------------------------------------------------
+// Escalation matching (in code, not by an agent)
+// ---------------------------------------------------------------------------
+
+function globToRegExp(glob) {
+  const g = glob.includes('/') ? glob.replace(/^\//, '') : `**/${glob}`
+  let re = ''
+  for (let i = 0; i < g.length; i++) {
+    const ch = g[i]
+    if (ch === '*' && g[i + 1] === '*') {
+      if (g[i + 2] === '/') {
+        re += '(?:.*/)?'
+        i += 2
+      } else {
+        re += '.*'
+        i += 1
+      }
+    } else if (ch === '*') re += '[^/]*'
+    else if (ch === '?') re += '[^/]'
+    else re += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+  }
+  return new RegExp(`^${re}$`)
+}
+
+const RULE_MATCHERS = CFG.escalation.rules.map(r => ({ ...r, regexps: r.paths.map(p => ({ p, re: globToRegExp(p) })) }))
+
+function matchEscalations(files, labels) {
+  const out = []
+  for (const r of RULE_MATCHERS) {
+    const hitFiles = files.filter(f => r.regexps.some(x => x.re.test(f)))
+    const hitLabels = labels.filter(l => r.labels.includes(l))
+    if (hitFiles.length) out.push({ rule: r.name, reason: `changes ${hitFiles.slice(0, 5).join(', ')}${hitFiles.length > 5 ? ` and ${hitFiles.length - 5} more` : ''}` })
+    if (hitLabels.length) out.push({ rule: r.name, reason: `labelled ${hitLabels.join(', ')}` })
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Schemas
+// ---------------------------------------------------------------------------
+
+const RATE_LIMITED = {
+  type: 'boolean',
+  description:
+    'True when a GitHub API rate limit stopped you from completing or checking something, even after waiting and retrying. Never report a check you could not run as failed.',
+}
+
+const IMPLEMENT_SCHEMA = {
+  type: 'object',
+  properties: {
+    outcome: { type: 'string', enum: ['pr_opened', 'stopped'] },
+    pr: { type: ['integer', 'null'], description: 'PR number, when one was opened' },
+    branch: { type: ['string', 'null'] },
+    summary: { type: 'string', description: 'What was done, or where and why it stopped' },
+  },
+  required: ['outcome', 'pr', 'branch', 'summary'],
+}
+
+const REVIEW_SCHEMA = {
+  type: 'object',
+  properties: {
+    posted: { type: 'boolean', description: 'The review comment was posted to the PR' },
+    rateLimited: RATE_LIMITED,
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          severity: { type: 'string', enum: ['blocking', 'should-fix', 'nit'] },
+          location: { type: 'string' },
+          summary: { type: 'string' },
+        },
+        required: ['id', 'severity', 'location', 'summary'],
+      },
+    },
+  },
+  required: ['posted', 'findings'],
+}
+
+const MARKERS_SCHEMA = {
+  type: 'object',
+  properties: {
+    checked: { type: 'boolean', description: 'The command ran successfully' },
+    markers: { type: 'array', items: { type: 'string' }, description: 'Every line the command printed, verbatim' },
+    rateLimited: RATE_LIMITED,
+  },
+  required: ['checked', 'markers'],
+}
+
+const FIX_SCHEMA = {
+  type: 'object',
+  properties: {
+    outcome: { type: 'string', enum: ['pushed', 'stopped'] },
+    ciGreen: { type: 'boolean' },
+    summary: { type: 'string' },
+  },
+  required: ['outcome', 'ciGreen', 'summary'],
+}
+
+const FACTS_SCHEMA = {
+  type: 'object',
+  properties: {
+    files: { type: 'array', items: { type: 'string' }, description: 'Every changed file path, verbatim' },
+    prLabels: { type: 'array', items: { type: 'string' } },
+    issueLabels: { type: 'array', items: { type: 'string' } },
+    command: {
+      type: ['object', 'null'],
+      description: 'Only when an escalation command was given; null otherwise',
+      properties: {
+        ok: { type: 'boolean', description: 'It exited 0 and printed JSON with an escalations array' },
+        escalations: {
+          type: 'array',
+          items: { type: 'object', properties: { rule: { type: 'string' }, reason: { type: 'string' } }, required: ['rule', 'reason'] },
+        },
+        error: { type: 'string', description: 'When not ok: the exit code and the last lines of output' },
+      },
+      required: ['ok', 'escalations'],
+    },
+    rateLimited: RATE_LIMITED,
+  },
+  required: ['files', 'prLabels', 'issueLabels', 'command'],
+}
+
+const VERDICT_SCHEMA = {
+  type: 'object',
+  properties: {
+    decision: { type: 'string', enum: ['merge', 'block'] },
+    ciGreen: { type: 'boolean' },
+    unresolvedBlocking: { type: 'array', items: { type: 'string' }, description: 'IDs and one-line summaries' },
+    unresolvedShouldFix: { type: 'array', items: { type: 'string' } },
+    acceptanceCriteria: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { criterion: { type: 'string' }, met: { type: 'boolean' }, evidence: { type: 'string' } },
+        required: ['criterion', 'met', 'evidence'],
+      },
+    },
+    reasons: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Why it must not merge. MUST be empty when decision is merge: put passing notes nowhere.',
+    },
+    rateLimited: RATE_LIMITED,
+  },
+  required: ['decision', 'ciGreen', 'unresolvedBlocking', 'unresolvedShouldFix', 'acceptanceCriteria', 'reasons'],
+}
+
+const FINISH_SCHEMA = {
+  type: 'object',
+  properties: {
+    outcome: { type: 'string', enum: ['merged', 'ready', 'needs-human'] },
+    summary: { type: 'string' },
+    rateLimited: {
+      type: 'boolean',
+      description:
+        'True when a rate limit stopped the merge before anything was merged or labelled. The workflow retries; do not label for a human because of it.',
+    },
+  },
+  required: ['outcome', 'summary'],
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const RATE_LIMIT_NOTE =
+  '\n\nRate limits: if a gh command fails with a rate-limit error, run `gh api rate_limit`, wait until the reset time, ' +
+  'then retry. Prefer REST (`gh api repos/...`) over GraphQL-backed gh subcommands (`gh pr view`, `gh issue view`, ' +
+  '`gh pr checks`) when GraphQL is exhausted. Never report something you could not check as failed: if a limit still blocks ' +
+  'you after waiting, set rateLimited to true.'
+
+const CI_WAIT =
+  `gh pr checks <PR> --repo ${REPO} --watch --interval 30 (Bash timeout 600000; repeat while pending). Run it in the foreground: ` +
+  'never with run_in_background, and never wait on it with a sleep/pgrep loop (pgrep -f matches the loop\'s own shell, so the loop never ends).'
+
+const RATE_LIMIT_ATTEMPTS = 3
+
+/** Runs an agent, re-running it while it reports being rate limited. Returns the last result. */
+async function withRetry(prompt, opts) {
+  let result
+  for (let attempt = 1; attempt <= RATE_LIMIT_ATTEMPTS; attempt++) {
+    result = await agent(prompt + RATE_LIMIT_NOTE, opts)
+    if (!result?.rateLimited) return result
+    log(`${opts.label}: rate limited (attempt ${attempt}/${RATE_LIMIT_ATTEMPTS})`)
+  }
+  return result
+}
+
+/** Stops this ticket's pipeline; later stages pass the result through untouched. */
+const stop = (ticket, pr, outcome, summary, reasons = []) => ({ done: true, ticket, pr, outcome, summary, reasons })
+
+// Merges run one at a time so each PR is updated onto a default branch that includes the previous merge.
+let mergeQueue = Promise.resolve()
+const serialised = fn => {
+  const run = mergeQueue.then(fn, fn)
+  mergeQueue = run.catch(() => {})
+  return run
+}
+
+/**
+ * The merge gate, enforced here rather than trusted to the verdict agent:
+ * a `merge` decision only stands if every condition behind it holds.
+ */
+function gate(verdict, escalations) {
+  // `reasons` explains a block. On `merge` the agent sometimes fills it with passing notes, so ignore it there.
+  const reasons = verdict.decision === 'merge' ? [] : [...verdict.reasons]
+  if (verdict.rateLimited) reasons.push('The verdict agent was rate limited and could not finish its checks.')
+  if (verdict.decision === 'block' && reasons.length === 0) reasons.push('The verdict agent decided block without a reason.')
+  if (!verdict.ciGreen) reasons.push('CI is not green.')
+  for (const e of escalations) reasons.push(`Escalation (${e.rule}): ${e.reason}`)
+  for (const f of verdict.unresolvedBlocking) reasons.push(`Unresolved blocking finding: ${f}`)
+  for (const c of verdict.acceptanceCriteria.filter(c => !c.met)) reasons.push(`Acceptance criterion not met: ${c.criterion}`)
+  if (verdict.acceptanceCriteria.length === 0) reasons.push('No acceptance criteria were checked.')
+  const merge = verdict.decision === 'merge' && reasons.length === 0
+  return { merge, reasons: [...new Set(reasons)] }
+}
+
+/** Turns the facts agent's report into escalations; anything it couldn't establish escalates. */
+function escalationsFrom(facts) {
+  if (!facts) return [{ rule: 'escalation-check', reason: 'The escalation check failed before reporting.' }]
+  if (facts.rateLimited) return [{ rule: 'escalation-check', reason: 'Rate limited while listing changed files and labels.' }]
+  const out = matchEscalations(facts.files, [...facts.prLabels, ...facts.issueLabels])
+  if (CFG.escalation.command) {
+    if (!facts.command) out.push({ rule: 'escalation-command', reason: 'The escalation command was not run.' })
+    else if (!facts.command.ok) out.push({ rule: 'escalation-command', reason: `The escalation command failed: ${facts.command.error ?? 'no output'}` })
+    else out.push(...facts.command.escalations)
+  }
+  if (facts.files.length === 0) out.push({ rule: 'escalation-check', reason: 'No changed files were listed for the PR.' })
+  return out
+}
+
+log(
+  `${REPO} → ${BASE}. Lenses: ${CFG.lenses.map(l => l.key).join(', ')}. Board: ${CFG.board.type}. ` +
+    `Merge: ${CFG.merge.enabled ? CFG.merge.method : `off (label ${CFG.merge.readyLabel})`}.`,
+)
+
+// ---------------------------------------------------------------------------
+// Pipeline
+// ---------------------------------------------------------------------------
+
+const results = await pipeline(
+  tickets,
+
+  // 1. Implement
+  async (_, n) => {
+    const impl = await agent(
+      `Implement mode. Issue #${n}. Implement the issue and open a PR, following your instructions.\n\n` +
+        `${projectSection(n, { withSetup: true })}\n\n${escalationSummary()}\n\n` +
+        `${boardSection(n, ['start', 'review', 'ready', 'add', 'show'])}\n\n` +
+        `When you stop, label an existing PR ${code(CFG.merge.humanLabel)}.`,
+      { agentType: `${NS}ticket-implementer`, ...modelFor('implement'), phase: 'Implement', label: `implement #${n}`, schema: IMPLEMENT_SCHEMA },
+    )
+    if (!impl) return stop(n, null, 'stopped', 'The implementer agent failed before reporting.')
+    if (impl.outcome !== 'pr_opened' || !impl.pr) return stop(n, impl.pr, impl.pr ? 'needs-human' : 'stopped', impl.summary)
+    log(`#${n}: PR #${impl.pr} opened`)
+    return { ticket: n, pr: impl.pr, implementation: impl.summary }
+  },
+
+  // 2. Review: every lens in parallel, while CI runs
+  async state => {
+    if (state.done) return state
+    const { ticket, pr } = state
+    const reviews = await parallel(
+      CFG.lenses.map(lens => () =>
+        withRetry(
+          `Lens: ${lens.key}. ${lens.focus}\n\nReview PR #${pr}, which closes issue #${ticket}. ` +
+            `Post your comment, then return your findings.\n\n${projectSection(ticket)}`,
+          { agentType: `${NS}pr-reviewer`, ...modelFor('review'), phase: 'Review', label: `${lens.key} #${ticket}`, schema: REVIEW_SCHEMA },
+        ),
+      ),
+    )
+    // Never trust a reviewer's `posted` flag: confirm each lens's marker comment is on the PR.
+    const claimed = CFG.lenses.filter((_, i) => reviews[i]?.posted).map(l => l.key)
+    const check = await withRetry(
+      `Run exactly this and nothing else:\n` +
+        `gh api repos/${REPO}/issues/${pr}/comments --paginate --jq '.[].body | capture("<!-- pipeline-review:(?<k>[a-z0-9-]+) -->"; "g") | "pipeline-review:" + .k'\n` +
+        `Return every line it printed, verbatim, in markers (none is a valid answer when it exits 0). ` +
+        `If it exits non-zero, set checked to false; never guess.`,
+      { ...modelFor('review'), effort: 'low', phase: 'Review', label: `verify comments #${ticket}`, schema: MARKERS_SCHEMA },
+    )
+    const allKeys = CFG.lenses.map(l => l.key)
+    const valid = !!check && check.checked !== false && !check.rateLimited && Array.isArray(check.markers)
+    const found = valid ? check.markers.map(m => /pipeline-review:([a-z0-9-]+)/.exec(m)?.[1]).filter(Boolean) : []
+    const missing = allKeys.filter(k => !claimed.includes(k) || !found.includes(k))
+    if (!valid) log(`#${ticket}: could not list the PR's comments, so every lens counts as unposted`)
+    else if (claimed.some(k => missing.includes(k))) {
+      log(`#${ticket}: reviewers claimed posted but no marker comment found for: ${claimed.filter(k => missing.includes(k)).join(', ')}`)
+    }
+    const findings = reviews.filter(Boolean).flatMap(r => r.findings)
+    const count = s => findings.filter(f => f.severity === s).length
+    log(`#${ticket}: ${count('blocking')} blocking, ${count('should-fix')} should-fix, ${count('nit')} nit`)
+    return { ...state, findings, missingLenses: missing }
+  },
+
+  // 3. Fix findings and CI
+  async state => {
+    if (state.done) return state
+    const { ticket, pr } = state
+    const fix = await agent(
+      `Fix mode. Issue #${ticket}, PR #${pr}. The pipeline reviewers have posted their comments. ` +
+        `Address them and get CI green, following your instructions.\n\n${projectSection(ticket)}\n\n` +
+        `${boardSection(ticket, ['add'])}\n\nWhen you stop, label the PR ${code(CFG.merge.humanLabel)}.`,
+      { agentType: `${NS}ticket-implementer`, ...modelFor('fix'), phase: 'Fix', label: `fix #${ticket}`, schema: FIX_SCHEMA },
+    )
+    if (!fix || fix.outcome === 'stopped') {
+      return stop(ticket, pr, 'needs-human', fix?.summary ?? 'The fix agent failed before reporting.')
+    }
+    return { ...state, fix: fix.summary }
+  },
+
+  // 4. Verdict: the agent judges CI, findings and criteria; escalation is matched here, in code
+  async state => {
+    if (state.done) return state
+    const { ticket, pr } = state
+    const missingNote =
+      state.missingLenses.length > 0
+        ? `\n\nThese review lenses failed to post and count as unreviewed: ${state.missingLenses.join(', ')}. Decide block.`
+        : ''
+    const commandStep = CFG.escalation.command
+      ? `4. From the worktree ${worktree(ticket)} (${ROOT_NOTE}), run ${code(fill(CFG.escalation.command, { pr, issue: ticket }))}. ` +
+        'If it exits 0 and prints JSON with an "escalations" array, return that array exactly in command.escalations with ok true. ' +
+        'Otherwise set ok false, escalations [] and put the exit code and last lines of output in error.'
+      : '4. No escalation command is configured: return command as null.'
+    const [verdict, facts] = await parallel([
+      () =>
+        withRetry(
+          `PR #${pr} closes issue #${ticket}. Decide whether it can be merged without a human, following your instructions. ` +
+            `Escalation rules are checked separately; ignore them.${missingNote}\n\n${projectSection(ticket)}`,
+          { agentType: `${NS}pr-verdict`, ...modelFor('verdict'), phase: 'Verdict', label: `verdict #${ticket}`, schema: VERDICT_SCHEMA },
+        ),
+      () =>
+        withRetry(
+          'Collect facts; do not judge them. Copy every value verbatim.\n' +
+            `1. files: gh api repos/${REPO}/pulls/${pr}/files --paginate --jq '.[].filename'\n` +
+            `2. prLabels: gh api repos/${REPO}/issues/${pr} --jq '.labels[].name'\n` +
+            `3. issueLabels: gh api repos/${REPO}/issues/${ticket} --jq '.labels[].name'\n` +
+            commandStep,
+          { ...modelFor('verdict'), effort: 'low', phase: 'Verdict', label: `escalation facts #${ticket}`, schema: FACTS_SCHEMA },
+        ),
+    ])
+    const escalations = escalationsFrom(facts)
+    if (!verdict) return { ...state, merge: false, reasons: ['The verdict agent failed before reporting.', ...escalations.map(e => `Escalation (${e.rule}): ${e.reason}`)] }
+    if (verdict.rateLimited) log(`#${ticket}: verdict still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts`)
+    const { merge, reasons } = gate(verdict, escalations)
+    if (state.missingLenses.length > 0) reasons.push(`Review lenses that never posted: ${state.missingLenses.join(', ')}`)
+    return { ...state, merge: merge && state.missingLenses.length === 0, reasons, verdict }
+  },
+
+  // 5. Merge (serialised), mark ready, or escalate
+  async state => {
+    if (state.done) return state
+    const { ticket, pr } = state
+    const ghRepo = `--repo ${REPO}`
+
+    if (!state.merge) {
+      const finish = await agent(
+        `PR #${pr} (issue #${ticket}) in ${REPO} must not merge without a human. Do exactly this, nothing else:\n` +
+          `1. gh pr edit ${pr} ${ghRepo} --add-label ${CFG.merge.humanLabel}\n` +
+          `2. Post one PR comment starting with "<!-- pipeline-verdict -->", a "### Needs human review" heading, ` +
+          `and these reasons as a bulleted list, then one line on what decision is needed:\n` +
+          state.reasons.map(r => `- ${r}`).join('\n') +
+          `\nDo not change code, merge, or move the board card. Return outcome "needs-human".`,
+        { ...modelFor('merge'), phase: 'Merge', label: `escalate #${ticket}`, schema: FINISH_SCHEMA },
+      )
+      return stop(ticket, pr, 'needs-human', finish?.summary ?? 'Escalated; labelling may have failed.', state.reasons)
+    }
+
+    if (!CFG.merge.enabled) {
+      const finish = await agent(
+        `PR #${pr} (issue #${ticket}) in ${REPO} passed every pipeline check. Merging is turned off for this repo, so do exactly this:\n` +
+          `1. gh pr edit ${pr} ${ghRepo} --add-label ${CFG.merge.readyLabel}\n` +
+          `2. Post one PR comment starting with "<!-- pipeline-verdict -->" and a "### Ready to merge" heading, saying CI is green, ` +
+          `every review lens posted, no blocking finding is unresolved and every acceptance criterion is met.\n` +
+          `Do not merge, change code or move the board card. Return outcome "ready".`,
+        { ...modelFor('merge'), phase: 'Merge', label: `mark ready #${ticket}`, schema: FINISH_SCHEMA },
+      )
+      return stop(ticket, pr, 'ready', finish?.summary ?? 'Marked ready; labelling may have failed.')
+    }
+
+    const label = `add the ${CFG.merge.humanLabel} label to the PR`
+    const teardown = CFG.hooks.beforeWorktreeRemove.map(h => fill(h, { issue: ticket, pr }))
+    const steps = [
+      `Update the branch if it is behind ${BASE}: gh api -X PUT repos/${REPO}/pulls/${pr}/update-branch ` +
+        `(HTTP 202 means accepted; it can take a few seconds to show up in gh pr view ${pr} ${ghRepo} --json headRefOid). ` +
+        `If it fails with HTTP 422 (merge conflict), ${label}, comment that the branch conflicts with ${BASE}, and return outcome ` +
+        `"needs-human". Any other failure that is not a rate limit: label and comment the same way. If the branch is not behind, skip the update.`,
+      `Wait for CI on the current head: ${CI_WAIT.replace('<PR>', pr)} If any check fails, ${label}, comment with the failing check, and return "needs-human".`,
+      `gh pr merge ${pr} ${ghRepo} --${CFG.merge.method}${CFG.merge.deleteBranch ? ' --delete-branch' : ''}. Never use --admin or --auto.`,
+      `gh issue view ${ticket} ${ghRepo} --json state: if it is still open, close it with a comment linking PR #${pr}.`,
+    ]
+    const b = CFG.board
+    if (b.type === 'commands' && b.commands.done) steps.push(`Board: run ${code(fill(b.commands.done, { issue: ticket }))} from the worktree.`)
+    if (b.type === 'commands' && b.commands.show) steps.push(`Board: run ${code(fill(b.commands.show, { issue: ticket }))} and report the card's status.`)
+    if (b.type === 'github-project') steps.push(`Board: if issue #${ticket} isn't already in "${b.columns.done}", move it there (see Board below), then report its status.`)
+    if (teardown.length) {
+      steps.push(
+        `From inside the worktree, run each teardown command in order. If one fails, note it in the summary and carry on:\n` +
+          teardown.map(t => `   - ${code(t)}`).join('\n'),
+      )
+    }
+    steps.push(`Remove the worktree: git -C "$ROOT" worktree remove ${worktree(ticket)}. Never run other git commands in $ROOT's own checkout.`)
+
+    return serialised(async () => {
+      const finish = await withRetry(
+        `Merge PR #${pr} (issue #${ticket}) in ${REPO}. Don't rebase or push from the local worktree: GitHub updates the branch ` +
+          `server-side and CI runs the same checks. Run gh and git commands from ${worktree(ticket)}; ${ROOT_NOTE}\n` +
+          steps.map((s, i) => `${i + 1}. ${s}`).join('\n') +
+          `\nReturn outcome "merged" only if gh pr view ${pr} ${ghRepo} --json state reports MERGED.` +
+          (b.type === 'github-project' ? `\n\n${boardSection(ticket, ['done', 'show'])}` : ''),
+        { ...modelFor('merge'), phase: 'Merge', label: `merge #${ticket}`, schema: FINISH_SCHEMA },
+      )
+      if (!finish) return stop(ticket, pr, 'needs-human', 'The merge agent failed before reporting; check the PR state.')
+      if (finish.rateLimited && finish.outcome !== 'merged') {
+        return stop(ticket, pr, 'needs-human', `Still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts; the PR was not merged. Re-run the merge later. ${finish.summary}`)
+      }
+      log(`#${ticket}: ${finish.outcome}`)
+      return stop(ticket, pr, finish.outcome, finish.summary)
+    })
+  },
+)
+
+return {
+  results: results.map((r, i) =>
+    r
+      ? { ticket: r.ticket, pr: r.pr, outcome: r.outcome, summary: r.summary, reasons: r.reasons ?? [] }
+      : stop(tickets[i], null, 'stopped', 'The pipeline crashed for this ticket.'),
+  ),
+}

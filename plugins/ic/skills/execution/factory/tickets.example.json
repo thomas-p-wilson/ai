@@ -1,0 +1,41 @@
+{
+  "commands": {
+    "setup": "pnpm install --frozen-lockfile",
+    "test": "pnpm test:unit"
+  },
+  "conventions": {
+    "docs": ["CLAUDE.md", "docs/development/", "docs/decisions/", "docs/workflows/issue-tracking.md"],
+    "rules": [
+      "Use pnpm, never npm or npx.",
+      "If `git config core.hooksPath` is not `.husky`, run `pnpm install` first, or no git hook runs.",
+      "The pre-push hook needs Postgres and a local e2e stack: never push from a worktree except the ticket's own branch, and never rebase onto the default branch locally."
+    ]
+  },
+  "hooks": {
+    "beforeWorktreeRemove": ["pnpm exec tsx scripts/drop-test-db.ts issue-{issue}"]
+  },
+  "board": {
+    "type": "commands",
+    "commands": {
+      "start": "scripts/board.sh start {issue}",
+      "review": "scripts/board.sh review {issue}",
+      "ready": "scripts/board.sh ready {issue}",
+      "add": "scripts/board.sh add {issue}",
+      "show": "scripts/board.sh show {issue}"
+    }
+  },
+  "eligibility": {
+    "command": "pnpm exec tsx scripts/tickets/next-tickets.ts --json",
+    "selectCommand": "pnpm exec tsx scripts/tickets/next-tickets.ts --json --selected {tickets}"
+  },
+  "review": {
+    "lenses": [
+      { "key": "security", "append": "Check tenant and organisation isolation on every query and endpoint, and escape user content in email HTML." },
+      { "key": "conventions", "append": "Architectural decisions need an ADR in docs/decisions/." }
+    ]
+  },
+  "escalation": {
+    "rules": [{ "name": "dependencies", "enabled": false }],
+    "command": "pnpm exec tsx scripts/tickets/check-escalation.ts {pr}"
+  }
+}

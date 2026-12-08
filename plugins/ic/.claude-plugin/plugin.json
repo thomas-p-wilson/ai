@@ -1,0 +1,26 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "ic",
+  "version": "1.0.0",
+  "description": "Feature pipeline (ideate, brainstorm, prd, crd, ralph-prep, board), daily briefs (pulse, standup), ticket triage and the factory (work-tickets workflow, configured per repo by .claude/tickets.json), test audits, and architect/critic/developer/tester agents.",
+  "author": {
+    "name": "Thomas Wilson"
+  },
+  "repository": "https://github.com/intellect-collective/ai",
+  "skills": [
+    "./skills/discovery/brainstorm",
+    "./skills/discovery/ideate",
+    "./skills/engineering/audit/tests",
+    "./skills/execution/factory",
+    "./skills/execution/ralph-prep",
+    "./skills/operations/board",
+    "./skills/operations/pulse",
+    "./skills/operations/standup",
+    "./skills/operations/triage",
+    "./skills/specification/cr-context-update",
+    "./skills/specification/cr-impact-analysis",
+    "./skills/specification/cr-investigate",
+    "./skills/specification/crd",
+    "./skills/specification/prd"
+  ]
+}

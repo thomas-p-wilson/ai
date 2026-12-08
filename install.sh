@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Install this repo's Claude Code skills and the Ralph agent loop onto the
-# local machine.
+# Install this repo's Claude Code plugin marketplace (intellect-collective),
+# its `ic` plugin, and the Ralph agent loop onto the local machine.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/thomas-p-wilson/ai/master/install.sh | bash
 #
-# Safe to re-run: it links skills into ~/.claude/skills and installs a
-# `ralph` wrapper on PATH, without touching anything it doesn't own.
+# Safe to re-run: it adds the repo as a local plugin marketplace, installs the
+# `ic` plugin from it (which then loads in place from the checkout, so edits
+# and `git pull`s take effect at the next session start), creates the config
+# directory ~/.local/claude/@intellect-collective, installs a `ralph` wrapper
+# on PATH, and removes the skill/agent symlinks older versions of this script
+# made. It doesn't touch anything it doesn't own.
 #
 # Env overrides:
 #   AI_SKILLS_DIR   where the repo is cloned/updated when not already
@@ -18,7 +22,9 @@ shopt -s nullglob
 
 AI_SKILLS_DIR="${AI_SKILLS_DIR:-$HOME/.local/share/ai-skills}"
 AI_SKILLS_REPO="${AI_SKILLS_REPO:-git@github.com:thomas-p-wilson/ai.git}"
-CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
+MARKETPLACE="intellect-collective"
+PLUGIN="ic"
+CONFIG_DIR="$HOME/.local/claude/@intellect-collective"
 BIN_DIR="$HOME/.local/bin"
 
 log() { printf '==> %s\n' "$1"; }
@@ -30,7 +36,7 @@ SOURCE="${BASH_SOURCE[0]:-}"
 REPO_DIR=""
 if [[ -n "$SOURCE" && -f "$SOURCE" ]]; then
   candidate="$(cd "$(dirname "$SOURCE")" && pwd)"
-  if [[ -d "$candidate/.claude/skills" && -f "$candidate/bin/ralph.sh" ]]; then
+  if [[ -f "$candidate/.claude-plugin/marketplace.json" && -f "$candidate/bin/ralph.sh" ]]; then
     REPO_DIR="$candidate"
   fi
 fi
@@ -53,29 +59,45 @@ fi
 
 log "Using repo at $REPO_DIR"
 
-# Link every skill into Claude Code's personal skills directory. Only
-# symlinks we already manage are replaced; anything else already at that
-# path (a user's own skill of the same name) is left alone.
-mkdir -p "$CLAUDE_SKILLS_DIR"
-linked=0
-skipped=0
-for skill_dir in "$REPO_DIR"/.claude/skills/*/; do
-  name="$(basename "$skill_dir")"
-  target="$CLAUDE_SKILLS_DIR/$name"
-  src="$(cd "$skill_dir" && pwd)"
-
-  if [[ -L "$target" ]]; then
-    ln -sfn "$src" "$target"
-    linked=$((linked + 1))
-  elif [[ -e "$target" ]]; then
-    warn "skipping skill '$name': $target already exists and isn't a symlink managed by this installer."
-    skipped=$((skipped + 1))
-  else
-    ln -s "$src" "$target"
-    linked=$((linked + 1))
-  fi
+# Older versions of this script symlinked each skill into ~/.claude/skills and
+# each agent into ~/.claude/agents. The plugin replaces those, so remove any
+# such link that points into this repo (they would otherwise load every skill
+# twice, or dangle now that .claude/ is gone). Anything else is left alone.
+for dir in "$HOME/.claude/skills" "$HOME/.claude/agents"; do
+  for link in "$dir"/*; do
+    [[ -L "$link" ]] || continue
+    case "$(readlink "$link")" in
+      "$REPO_DIR/.claude/"*)
+        rm "$link"
+        log "Removed old link $link"
+        ;;
+    esac
+  done
 done
-log "Linked $linked skill(s) into $CLAUDE_SKILLS_DIR (skipped $skipped)"
+
+# Add the repo as a plugin marketplace and install the plugin from it. Both
+# commands are no-ops when already done. A local-path marketplace loads the
+# plugin in place from $REPO_DIR/plugins/$PLUGIN, so there's nothing to update
+# on later runs: pulling the repo is enough.
+if command -v claude >/dev/null 2>&1; then
+  log "Adding marketplace $MARKETPLACE from $REPO_DIR"
+  claude plugin marketplace add "$REPO_DIR"
+  # Re-read marketplace.json in case its plugin list changed since it was added.
+  claude plugin marketplace update "$MARKETPLACE"
+  # The plugin used to be called `ai`; remove that install so skills don't load twice.
+  if claude plugin list 2>/dev/null | grep -qE "(^|[^a-z])ai@$MARKETPLACE\$"; then
+    log "Removing the old plugin ai@$MARKETPLACE (renamed to $PLUGIN)"
+    claude plugin uninstall "ai@$MARKETPLACE"
+  fi
+  log "Installing plugin $PLUGIN@$MARKETPLACE"
+  claude plugin install "$PLUGIN@$MARKETPLACE"
+else
+  warn "claude isn't on PATH, so the plugin wasn't installed. Once Claude Code is installed, run:"
+  printf '  claude plugin marketplace add %q\n  claude plugin install %s@%s\n' "$REPO_DIR" "$PLUGIN" "$MARKETPLACE" >&2
+fi
+
+# Personal config for the skills (pulse, standup, ...) lives outside the repo.
+mkdir -p "$CONFIG_DIR"
 
 # Install a `ralph` wrapper on PATH. It execs the real ralph.sh by full path
 # rather than being a symlink to it, so ralph.sh's own SCRIPT_DIR detection
@@ -105,4 +127,4 @@ check claude "Claude Code itself - install from https://docs.claude.com/en/docs/
 check jq "required by bin/ralph.sh - install via your package manager (e.g. apt install jq, brew install jq)"
 check gh "optional - lets Ralph push branches and open PRs automatically on completion"
 
-log "Done. Run 'ralph --tool claude 10' from a project directory to start the agent loop."
+log "Done. Start a new Claude Code session (or run /reload-plugins) to load the plugin; its skills are /$PLUGIN:<name>, e.g. /$PLUGIN:standup. Run 'ralph --tool claude 10' from a project directory to start the agent loop."

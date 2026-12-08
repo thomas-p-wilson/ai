@@ -1,0 +1,6 @@
+# Personal skill config (identity, accounts) lives in
+# ~/.local/claude/@intellect-collective/, outside this repo. This catches any
+# copy that ends up next to a skill by mistake; the config.example.json files
+# are still tracked.
+plugins/**/config.json
+plugins/**/repos.json

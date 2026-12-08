@@ -1,6 +1,18 @@
 # ai
 
-Claude Code skills. Each subdirectory under `.claude/skills/` is one skill (a `SKILL.md` plus any supporting files); Claude Code reads a skill's frontmatter `description` to decide when to trigger it.
+A Claude Code plugin marketplace, **intellect-collective**, with one plugin, **ic**: skills for the feature pipeline, daily briefs, ticket work and test audits, plus seven subagents and the `work-tickets` workflow. It also ships Ralph, an autonomous agent loop (`bin/ralph.sh`).
+
+```
+.claude-plugin/marketplace.json     the marketplace: lists the plugins below
+plugins/ic/
+  .claude-plugin/plugin.json        the plugin manifest (lists every skill folder)
+  skills/<category>/.../<skill>/    one SKILL.md per skill, grouped by category
+  agents/<agent>.md                 one file per subagent
+  workflows/<workflow>.js           multi-agent workflows (ic:work-tickets)
+bin/ralph.sh, bin/RALPH.md          the Ralph loop and its prompt
+```
+
+Plugin skills are namespaced by the plugin, so every skill is invoked as `/ic:<name>` (`/ic:prd`, `/ic:standup`, …) and every agent is `ic:<name>`.
 
 ## Install
 
@@ -8,55 +20,102 @@ Claude Code skills. Each subdirectory under `.claude/skills/` is one skill (a `S
 curl -fsSL https://raw.githubusercontent.com/thomas-p-wilson/ai/master/install.sh | bash
 ```
 
-Symlinks every skill in `.claude/skills/` into `~/.claude/skills/` (so they trigger from any project) and installs a `ralph` command on `PATH`. Safe to re-run. Run locally as `./install.sh` from a checkout to skip the clone.
+This clones the repo (or reuses the checkout, if you run `./install.sh` from one), adds it as a local marketplace, installs the `ic` plugin, creates the personal config directory `~/.local/claude/@intellect-collective/`, and installs a `ralph` command on `PATH`. Safe to re-run. Because the marketplace is a local folder, the plugin loads in place from `plugins/ic/`: after you edit a skill or pull the repo, start a new session (or run `/reload-plugins`) and the change is live.
+
+To install just the plugin by hand, without Ralph:
+
+```
+claude plugin marketplace add thomas-p-wilson/ai
+claude plugin install ic@intellect-collective
+```
+
+### Adding a skill or agent
+
+- **Skill:** create `plugins/ic/skills/<category>/<skill>/SKILL.md`, then add its folder to the `skills` list in `plugins/ic/.claude-plugin/plugin.json` (nested category folders are only found through that list).
+- **Agent:** drop `plugins/ic/agents/<agent>.md` in; agents are found automatically.
+- **Workflow:** drop `plugins/ic/workflows/<name>.js` in; it's found automatically as `ic:<name>`. Inside it, refer to the plugin's agents as `ic:<agent>`.
+- Check with `claude plugin validate plugins/ic`, which lists every skill and agent it finds.
+
+## Personal config
+
+Skills that need to know who you are keep their config in `~/.local/claude/@intellect-collective/<skill>/`, never in this repo. Each such skill ships a `config.example.json` showing the format.
 
 ## Skills
 
-### Feature pipeline — new features/products
-
-Run in order; each stage hands off to the next.
+### Discovery — `plugins/ic/skills/discovery/`
 
 1. **ideate** — Zero-friction capture of a raw idea into `<project-root>/docs/features/{{slug}}/idea.md`. No exploration, no scoping, just get it written down.
-2. **brainstorm** — Explores one idea (from `ideate`, or raised fresh) until it resolves into a chosen approach. Adaptive depth: Quick (clear ideas), Deep (ambiguous/complex), Grill (stress-test an already-formed plan). Writes `design.md`.
+2. **brainstorm** — Explores one idea (from `ideate`, or raised fresh) until it resolves into a chosen approach. Adaptive depth: Quick (clear ideas), Deep (ambiguous/complex), Grill (stress-test an already-formed plan). Writes `design.md`, then routes to `crd` or `prd`.
+
+### Specification — `plugins/ic/skills/specification/`
+
+`prd` and `crd` answer different questions. **prd** is product-level: *what should we build, for whom, and why* — a new product or an initiative with its own problem, users and several features. **crd** is code-level: *what exactly changes in this codebase* — one addition, modification, removal or refactor, mapped against the existing code. Each one offers to hand off to the other when a request turns out to be the wrong shape.
+
 3. **prd** — Turns an idea or `design.md` into a full Product Requirements Document: problem/users, tech stack, MoSCoW features, dependencies, acceptance criteria. Writes `<project-root>/docs/features/{{slug}}/prd.md`.
-
-### Change pipeline — modifications to an existing codebase
-
-`crd` drives the flow; the other three are invoked automatically as sub-steps and can also be run standalone.
-
-4. **crd** — Scopes a specific addition, modification, removal, or refactor to an existing project (not a new product — see `prd`). Writes `<project-root>/docs/features/{{slug}}/cr.md`.
+4. **crd** — Scopes one change to the current codebase as a Change Request Document, grounded in `PROJECT.md` and an impact analysis. Accepts `--idea <slug>` to start from a `design.md`/`idea.md`. Writes `<project-root>/docs/features/{{slug}}/cr.md`. The other three are invoked by `crd` automatically and can also be run standalone:
 5. **cr-investigate** — First-run only: maps the codebase (stack, architecture, features, APIs, schemas) into `PROJECT.md`. Called by `crd` when no `PROJECT.md` exists.
 6. **cr-context-update** — Refreshes a stale `PROJECT.md` by diffing since its last recorded commit, instead of re-investigating from scratch. Called by `crd` when `PROJECT.md` is behind `HEAD`.
 7. **cr-impact-analysis** — Given a change type and description, estimates blast radius: files touched, affected features, breaking changes, scope, confidence. Called by `crd` after the change is captured.
 
-### Implementation
+### Execution — `plugins/ic/skills/execution/`
 
 A finished `prd.md` or `cr.md` can be handed to Ralph, a simple autonomous-agent loop, to actually build it.
 
-8. **ralph-prep** — Converts a `prd.md`/`cr.md` into `prd.json` (Ralph's task list): small, dependency-ordered, independently-verifiable user stories. Also stamps the source doc's `<implementation>` block `in-progress` and points `prd.json`'s `sourceDoc` back at it, so progress can be tracked.
+8. **ralph-prep** — Converts a `prd.md`/`cr.md` into `prd.json` (Ralph's task list): small, dependency-ordered, independently-verifiable user stories, each ending with the project's own quality checks (named by their real commands). Also stamps the source doc's `<implementation>` block `in-progress` and points `prd.json`'s `sourceDoc` back at it, so progress can be tracked.
 9. **bin/ralph.sh** — Not a skill; a shell script that runs Ralph in a loop (`bin/RALPH.md` is its prompt). Each iteration is a fresh agent instance that picks the next `passes: false` story, implements it, and commits it (code, `prd.json` and `progress.txt` as one commit). The script enforces that: after every iteration it requires a `feat: <story id> - ...` commit, signed if `commit.gpgsign` is on, and a clean tree, and it exits otherwise; with signing on it also test-signs once at startup. On completion it closes the loop: flips the source doc's `<implementation>` to `complete`, marks a sibling `idea.md` `shipped`, and (unless `RALPH_SKIP_PR=1`) pushes the branch and opens a PR.
+10. **factory** — Implements, reviews and merges the given tickets autonomously (`/ic:factory 190 204`) via the `ic:work-tickets` workflow: one pipeline per ticket, each in its own worktree (implement → one adversarial reviewer per lens → fix → verdict → serialised merge, or a `needs-human` label). User-invoked only, since it merges. Everything repo-specific comes from a committed `.claude/tickets.json` in the target repo: commands, conventions, worktree layout, worktree hooks (e.g. dropping a per-worktree test database before removal), the board (a GitHub Project, the repo's own board script, or none), eligibility rules, review lenses, escalation rules (matched in workflow code, not by an agent), merge method or label-only mode, and models. The repo and default branch are looked up. With no config it drafts one and stops. Reference: `plugins/ic/skills/execution/factory/config.md`; example: `tickets.example.json` next to it.
 
-### Standalone
+### Operations — `plugins/ic/skills/operations/`
 
-- **daily-brief** — Jarvis-style morning brief: pulls GitHub/Jira/PagerDuty/Dynatrace, prioritizes and cross-correlates ("this alert lines up with last night's PR"), reframes by role (developer/lead/QA/manager/PM). Strictly read-only. Needs a one-time per-project config at `~/.local/claude/skills/daily-brief/{project}/config.json` (see `.claude/skills/daily-brief/config.example.json` for the format) plus a repo registry shared across all projects at `~/.local/claude/skills/daily-brief/repos.json` (see `.claude/skills/daily-brief/repos.example.json` — per-repo PagerDuty/Dynatrace/Jira IDs, referenced by name from each project's `repos` list).
+`pulse` and `standup` split the morning between them: anything assigned to you or written by you is `standup`'s; anything about the services or team as a whole is `pulse`'s.
+
+- **pulse** (formerly `daily-brief`) — Outward-facing brief: what's happening around your services and team. Pulls GitHub/Jira/PagerDuty/Dynatrace for production incidents, vulns, urgent and unassigned tickets, team PR flow and sprint health; cross-correlates ("this alert lines up with last night's PR"), reframes by role (developer/lead/QA/manager/PM). Strictly read-only. Needs a one-time per-project config at `~/.local/claude/@intellect-collective/pulse/{project}/config.json` (format: `plugins/ic/skills/operations/pulse/config.example.json`) plus a repo registry shared across all projects at `~/.local/claude/@intellect-collective/pulse/repos.json` (format: `plugins/ic/skills/operations/pulse/repos.example.json` — per-repo PagerDuty/Dynatrace/Jira IDs, referenced by name from each project's `repos` list).
+- **standup** — Run with `/ic:standup` or ask "what should I work on today". Pulls your outstanding tickets (Jira, GitHub Issues, Trello, Linear, GitLab) and any incidents assigned to you, pairs each ticket with its open and closed PRs, flags anything stalled 3+ business days, and orders a plan for today: your incidents → due/sprint risk → unblocking others → tracker priority → cheap wins → deep work. Ends with "factory" recommendations: low-risk tasks Claude could run unattended, never including human communication or merges. Read-only. First run asks a few setup questions and writes `~/.local/claude/@intellect-collective/standup/config.json` (format: `plugins/ic/skills/operations/standup/config.example.json`); a `.claude/standup.json` in the current project overrides it field by field.
 - **board** — Read-only snapshot of every `docs/features/*` artifact in flight (ideas, designs, PRDs, CRDs) plus live Ralph progress, in one table — the cross-pipeline view that `ideate`'s list, `prd --resume`, and `crd --list` don't give you, since each only covers its own artifact type.
+- **triage** — Lists the tickets on the project board that are ready to pick up (scoped, prioritized, unblocked) and what finishing them would unblock, then hands the chosen ones to `/ic:factory`. Read-only. Uses the same `.claude/tickets.json` (board and eligibility sections), or an eligibility script the config names.
+
+### Engineering — `plugins/ic/skills/engineering/`
+
+- **test-audit** (`engineering/audit/tests/`) — Finds low-value tests (re-asserting the source, duplicating stronger coverage, coupled to implementation, or keeping test-only production code alive), records evidence for each, and removes or consolidates them in small, validated batches using the project's own test commands.
+
+## Agents
+
+Subagent roles in `plugins/ic/agents/`, available as `ic:architect`, `ic:critic`, `ic:developer`, `ic:tester`, `ic:ticket-implementer`, `ic:pr-reviewer` and `ic:pr-verdict`. They take their input from the prompt and work in any project, using its own conventions and commands.
+
+- **architect** — Explores the codebase and returns a concrete design proposal (approach, files, key decisions, risks). Read-only; writes no code.
+- **critic** — Verifies a proposal against the code and returns either `CONSENSUS REACHED` or numbered, actionable objections. Pair with `architect` for a propose/critique loop.
+- **developer** — Implements an agreed design, adds tests, runs the project's own test/type/lint commands, and commits using the repo's normal git config (no bypassing signing or hooks).
+- **tester** — Starts or finds the running app, drives the changed flows through their real interfaces (HTTP, CLI, UI) with test credentials, and validates the resulting state at every layer.
+
+The other three are the `work-tickets` workflow's roles. The workflow puts the repo's commands, conventions and board steps in their prompts:
+
+- **ticket-implementer** — Implements one issue in its worktree and opens a PR, or (fix mode) answers every review finding and gets CI green. Commits with the repo's normal git config.
+- **pr-reviewer** — Reviews a PR through one lens and posts one marked comment (`<!-- pipeline-review:<lens> -->`), which the workflow verifies.
+- **pr-verdict** — Judges CI, finding resolution and acceptance criteria. The workflow's own gate has the final say, and it checks escalation rules itself.
 
 ## Usage ordering
 
 ```
-New feature/product:
-  ideate → brainstorm → prd ──────────────────┐
-                                               │
-Change to existing code:                      │
+Idea:
+  ideate → brainstorm ─┬─ one change to this codebase   → crd
+                       └─ new product / initiative       → prd
+
+Change to existing code:
   crd ─┬─ (no PROJECT.md)      → cr-investigate      ─┐
-       ├─ (stale PROJECT.md)   → cr-context-update   ─┼→ cr-impact-analysis → CRD written ─┐
-       └─ (current PROJECT.md) ────────────────────────┘                                   │
-                                               │                                             │
-                                               └───────────────────┬─────────────────────────┘
-                                                                    ▼
+       ├─ (stale PROJECT.md)   → cr-context-update   ─┼→ cr-impact-analysis → cr.md ─┐
+       └─ (current PROJECT.md) ────────────────────────┘                              │
+                                                                                      │
+New product / initiative:                                                             │
+  prd → prd.md ───────────────────────────────────────────────────────────────────────┤
+                                                                                      ▼
                                                   ralph-prep → prd.json → bin/ralph.sh → PR
 
+Tickets on a project board:
+  triage → factory → merged PRs
+
 Anytime:
-  daily-brief (independent of the above)
+  pulse (what's happening around you: incidents, vulns, team)
+  standup (your tickets ↔ PRs → plan for today)
   board (read-only status across everything above)
+  test-audit (prune low-value tests)
 ```
