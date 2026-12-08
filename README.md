@@ -1,6 +1,6 @@
 # ai
 
-A Claude Code plugin marketplace, **intellect-collective**, with one plugin, **ic**: skills for the feature pipeline, daily briefs, ticket work and test audits, plus seven subagents and the `work-tickets` workflow. It also ships Ralph, an autonomous agent loop (`bin/ralph.sh`).
+A Claude Code plugin marketplace, **intellect-collective**, with one plugin, **ic**: skills for the feature pipeline, daily briefs, ticket work and test audits, plus seven subagents and the `factory-workflow` workflow. It also ships Ralph, an autonomous agent loop (`bin/ralph.sh`).
 
 ```
 .claude-plugin/marketplace.json     the marketplace: lists the plugins below
@@ -8,7 +8,7 @@ plugins/ic/
   .claude-plugin/plugin.json        the plugin manifest (lists every skill folder)
   skills/<category>/.../<skill>/    one SKILL.md per skill, grouped by category
   agents/<agent>.md                 one file per subagent
-  workflows/<workflow>.js           multi-agent workflows (ic:work-tickets)
+  workflows/<workflow>.js           multi-agent workflows (ic:factory-workflow)
 bin/ralph.sh, bin/RALPH.md          the Ralph loop and its prompt
 ```
 
@@ -63,7 +63,7 @@ A finished `prd.md` or `cr.md` can be handed to Ralph, a simple autonomous-agent
 
 8. **ralph-prep** — Converts a `prd.md`/`cr.md` into `prd.json` (Ralph's task list): small, dependency-ordered, independently-verifiable user stories, each ending with the project's own quality checks (named by their real commands). Also stamps the source doc's `<implementation>` block `in-progress` and points `prd.json`'s `sourceDoc` back at it, so progress can be tracked.
 9. **bin/ralph.sh** — Not a skill; a shell script that runs Ralph in a loop (`bin/RALPH.md` is its prompt). Each iteration is a fresh agent instance that picks the next `passes: false` story, implements it, and commits it (code, `prd.json` and `progress.txt` as one commit). The script enforces that: after every iteration it requires a `feat: <story id> - ...` commit, signed if `commit.gpgsign` is on, and a clean tree, and it exits otherwise; with signing on it also test-signs once at startup. On completion it closes the loop: flips the source doc's `<implementation>` to `complete`, marks a sibling `idea.md` `shipped`, and (unless `RALPH_SKIP_PR=1`) pushes the branch and opens a PR.
-10. **factory** — Implements, reviews and merges the given tickets autonomously (`/ic:factory 190 204`) via the `ic:work-tickets` workflow: one pipeline per ticket, each in its own worktree (implement → one adversarial reviewer per lens → fix → verdict → serialised merge, or a `needs-human` label). User-invoked only, since it merges. Everything repo-specific comes from a committed `.claude/tickets.json` in the target repo: commands, conventions, worktree layout, worktree hooks (e.g. dropping a per-worktree test database before removal), the board (a GitHub Project, the repo's own board script, or none), eligibility rules, review lenses, escalation rules (matched in workflow code, not by an agent), merge method or label-only mode, and models. The repo and default branch are looked up. With no config it drafts one and stops. Reference: `plugins/ic/skills/execution/factory/config.md`; example: `tickets.example.json` next to it.
+10. **factory** — Implements, reviews and merges the given tickets autonomously (`/ic:factory 190 204`) via the `ic:factory-workflow` workflow: one pipeline per ticket, each in its own worktree (implement → one adversarial reviewer per lens → fix → wait for CI, re-fixing on failure → verdict → serialised merge → cleanup, or a `needs-human` label). Any number of tickets can go in one run. They start in order, and at most `concurrency.localChecks` (default 2) agents run local installs, tests or git hooks at once. Reviews, CI waits and merges run alongside them. User-invoked only, since it merges. Everything repo-specific comes from a committed `.claude/tickets.json` in the target repo: commands, conventions, worktree layout, worktree hooks (e.g. dropping a per-worktree test database before removal), the board (a GitHub Project, the repo's own board script, or none), eligibility rules, review lenses, escalation rules (matched in workflow code, not by an agent), merge method or label-only mode, models, and the local-checks cap (`--local-checks N` overrides it per run). The repo and default branch are looked up. With no config it drafts one and stops. Reference: `plugins/ic/skills/execution/factory/config.md`; example: `tickets.example.json` next to it.
 
 ### Operations — `plugins/ic/skills/operations/`
 
@@ -87,10 +87,10 @@ Subagent roles in `plugins/ic/agents/`, available as `ic:architect`, `ic:critic`
 - **developer** — Implements an agreed design, adds tests, runs the project's own test/type/lint commands, and commits using the repo's normal git config (no bypassing signing or hooks).
 - **tester** — Starts or finds the running app, drives the changed flows through their real interfaces (HTTP, CLI, UI) with test credentials, and validates the resulting state at every layer.
 
-The other three are the `work-tickets` workflow's roles. The workflow puts the repo's commands, conventions and board steps in their prompts:
+The other three are the `factory-workflow` workflow's roles. The workflow puts the repo's commands, conventions and board steps in their prompts:
 
-- **ticket-implementer** — Implements one issue in its worktree and opens a PR, or (fix mode) answers every review finding and gets CI green. Commits with the repo's normal git config.
-- **pr-reviewer** — Reviews a PR through one lens and posts one marked comment (`<!-- pipeline-review:<lens> -->`), which the workflow verifies.
+- **ticket-implementer** — Implements one issue in its worktree and opens a PR, or (fix mode) answers every review finding, or (CI mode) fixes the failing checks the workflow reports. It pushes and returns; the workflow waits for CI. Commits with the repo's normal git config.
+- **pr-reviewer** — Reviews a PR through one lens, read-only (no local test runs), and posts one marked comment (`<!-- pipeline-review:<lens> -->`), which the workflow verifies.
 - **pr-verdict** — Judges CI, finding resolution and acceptance criteria. The workflow's own gate has the final say, and it checks escalation rules itself.
 
 ## Usage ordering

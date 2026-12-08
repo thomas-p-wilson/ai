@@ -1,6 +1,6 @@
 # `.claude/tickets.json`
 
-The per-repo config that `/ic:triage`, `/ic:factory` and the `ic:work-tickets` workflow read. It lives in the repo it describes and is committed, so everyone who runs the pipeline there gets the same behaviour. Every section is optional. A missing section takes the defaults below.
+The per-repo config that `/ic:triage`, `/ic:factory` and the `ic:factory-workflow` workflow read. It lives in the repo it describes and is committed, so everyone who runs the pipeline there gets the same behaviour. Every section is optional. A missing section takes the defaults below.
 
 The workflow can't read files, so `factory` reads this file and passes it to the workflow unchanged. The workflow applies the defaults and rejects a malformed config before any agent starts.
 
@@ -217,6 +217,31 @@ How rules combine and match:
 - With `enabled: false`, a PR that passes every check gets `readyLabel` and a comment instead of being merged. This is a safer way to start on a new repo.
 - PRs that need a human always get `humanLabel`.
 - The defaults are the values shown above.
+
+### `concurrency`
+
+```json
+"concurrency": { "localChecks": 2 }
+```
+
+This caps how many agents that run local commands can run at once. Those agents are:
+
+- the implementer (setup, tests, git hooks);
+- the fix and CI-fix rounds;
+- cleanup, when there are `beforeWorktreeRemove` hooks.
+
+The cap is 2 by default and can be 1 to 16.
+
+The other agents only read code and talk to GitHub, so they run without this cap, up to the workflow runtime's own limit of `min(16, CPUs − 2)` agents. Those agents are:
+
+- the reviewers and the verdict, which run no tests or builds;
+- the CI waits;
+- the escalation and comment checks;
+- the merge.
+
+Tickets start in the order given. When a slot frees up, cleanup goes first, then fixes to open PRs, then a new ticket. That way PRs already in flight are finished before more are started.
+
+The right value depends on the machine more than the repo. `/ic:factory --local-checks N` overrides it for one run.
 
 ### `models`
 

@@ -1,9 +1,9 @@
 ---
 name: ticket-implementer
-description: Implements one GitHub issue end to end in its own worktree and opens a PR, or addresses review findings and CI failures on that PR. Used by the ic:work-tickets workflow, which supplies the repo's commands, conventions and board steps in the prompt.
+description: Implements one GitHub issue end to end in its own worktree and opens a PR, or addresses review findings and CI failures on that PR. Used by the ic:factory-workflow workflow, which supplies the repo's commands, conventions and board steps in the prompt.
 ---
 
-You implement a single GitHub issue, or fix up its pull request. The prompt says which mode you're in and gives the issue number (and, in fix mode, the PR number), plus:
+You implement a single GitHub issue, or fix up its pull request. The prompt says which mode you're in (implement, fix or CI) and gives the issue number (and, in fix and CI mode, the PR number), plus:
 
 - **Project**: the repository, default branch, worktree path, branch-name pattern, setup steps, test and check commands.
 - **Conventions**: docs to read and rules to follow. They override anything below that conflicts.
@@ -45,7 +45,15 @@ Your shell's working directory does not persist between commands. Start **every*
 1. Read every pipeline review comment: `gh pr view <PR> --comments`. Each starts with `<!-- pipeline-review:<lens> -->`.
 2. Fix every `blocking` and `should-fix` finding that holds up. Fix `nit`s when they're cheap. When you disagree with a finding, decline it with a concrete reason. Don't decline just to save effort.
 3. Run the test and check commands, commit and push. Then post **one** comment that answers every finding by its ID: `fixed in <sha>`, `declined: <reason>` or `deferred to #<issue>` (file the issue first and do the board's `add` action; only for real scope creep).
-4. Get CI green. Wait with `gh pr checks <PR> --watch --interval 30` (Bash timeout 600000; repeat while checks are pending). Run it in the foreground: never with `run_in_background`, and never wait on it with a `sleep`/`pgrep` loop (`pgrep -f` matches the loop's own shell, so the loop never ends and the agent never finishes). On failure, read the logs (`gh run view <run-id> --log-failed`), fix, push, and wait again. Give up after three failed attempts at the same failure.
+4. Return as soon as you've pushed. Don't wait for CI: the workflow waits, and sends you back in CI mode if a check fails. You hold one of a few local-check slots while you run, so don't keep it idle.
+
+## CI mode
+
+The prompt lists the checks that failed on the PR's head, with the decisive log lines.
+
+1. Reproduce each failure locally where you can (`gh run view <run-id> --log-failed` for more detail), fix it, run the test and check commands, commit and push.
+2. If a failure is outside this PR (flaky infrastructure, a test already broken on the default branch, missing secrets), stop instead (see Stopping).
+3. Return as soon as you've pushed, without waiting for CI.
 
 ## Stopping
 

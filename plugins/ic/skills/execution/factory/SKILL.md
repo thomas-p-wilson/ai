@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Factory
 
-The user named the tickets in the args (e.g. `190 204` or `#190, #204`). Running this skill is their opt-in to the multi-agent `ic:work-tickets` workflow.
+The user named the tickets in the args (e.g. `190 204` or `#190, #204`), optionally with `--local-checks N` to change how many agents may run local checks at once for this run. Running this skill is their opt-in to the multi-agent `ic:factory-workflow` workflow.
 
 Everything specific to the repo (commands, board, review lenses, escalation rules, hooks, merge behaviour) comes from `.claude/tickets.json` at the repo root. `config.md` in this skill's folder documents every field and its default. Read the sections you need from it rather than guessing.
 
@@ -41,19 +41,24 @@ When nothing needs asking, don't ask. Say which tickets are starting and what th
 
 ## 3. Run the workflow
 
-Call the Workflow tool with `name: "ic:work-tickets"` and these args, as real JSON values, not strings:
+Call the Workflow tool with `name: "ic:factory-workflow"` and these args, as real JSON values, not strings:
 
 ```json
 {
   "tickets": [190, 204],
   "config": { "…": "the parsed contents of .claude/tickets.json, unchanged" },
-  "repo": { "name": "<nameWithOwner>", "defaultBranch": "<defaultBranchRef.name>" }
+  "repo": { "name": "<nameWithOwner>", "defaultBranch": "<defaultBranchRef.name>" },
+  "concurrency": { "localChecks": 3 }
 }
 ```
 
+Include `concurrency` only when the user passed `--local-checks`. Otherwise the config's `concurrency.localChecks` applies (default 2).
+
+Tickets start in the order given, and at most `localChecks` agents run local commands (setup, tests, git hooks) at once. The rest wait their turn. Reviews, CI waits and merges run alongside them. So any number of tickets can go in one run.
+
 The workflow applies the defaults and validates the config before any agent starts. If it fails at once with ".claude/tickets.json is invalid", show the listed problems and stop.
 
-Otherwise it runs in the background. Tell the user it has started, which tickets are in it, and that `/workflows` shows live progress. Then stop and wait for the completion notification. Don't poll, and don't make up results.
+Otherwise it runs in the background. Tell the user it has started, which tickets are in it and in what order, how many can do local work at once, and that `/workflows` shows live progress. Then stop and wait for the completion notification. Don't poll, and don't make up results.
 
 ## 4. Report
 

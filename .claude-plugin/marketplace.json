@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "ic",
-      "description": "Feature pipeline (ideate, brainstorm, prd, crd, ralph-prep, board), daily briefs (pulse, standup), ticket triage and the factory (work-tickets workflow, configured per repo by .claude/tickets.json), test audits, and architect/critic/developer/tester agents.",
+      "description": "Feature pipeline (ideate, brainstorm, prd, crd, ralph-prep, board), daily briefs (pulse, standup), ticket triage and the factory (factory-workflow workflow, configured per repo by .claude/tickets.json), test audits, and architect/critic/developer/tester agents.",
       "source": "./plugins/ic",
       "category": "development"
     }

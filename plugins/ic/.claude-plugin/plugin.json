@@ -2,7 +2,7 @@
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "ic",
   "version": "1.0.0",
-  "description": "Feature pipeline (ideate, brainstorm, prd, crd, ralph-prep, board), daily briefs (pulse, standup), ticket triage and the factory (work-tickets workflow, configured per repo by .claude/tickets.json), test audits, and architect/critic/developer/tester agents.",
+  "description": "Feature pipeline (ideate, brainstorm, prd, crd, ralph-prep, board), daily briefs (pulse, standup), ticket triage and the factory (factory-workflow workflow, configured per repo by .claude/tickets.json), test audits, and architect/critic/developer/tester agents.",
   "author": {
     "name": "Thomas Wilson"
   },

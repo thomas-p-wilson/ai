@@ -1,14 +1,14 @@
 export const meta = {
-  name: 'work-tickets',
+  name: 'factory-workflow',
   description: 'Implement, review, fix and merge (or escalate) each chosen ticket, one pipeline per ticket, driven by the repo\'s .claude/tickets.json',
   whenToUse:
-    'Started by /ic:factory with args = { tickets: [12, 34], config: <.claude/tickets.json contents>, repo: { name: "owner/repo", defaultBranch: "main" } }',
+    'Started by /ic:factory with args = { tickets: [12, 34], config: <.claude/tickets.json contents>, repo: { name: "owner/repo", defaultBranch: "main" }, concurrency?: { localChecks: 2 } }',
   phases: [
-    { title: 'Implement', detail: 'worktree, branch, code, tests, PR' },
+    { title: 'Implement', detail: 'worktree, branch, code, tests, PR (at most concurrency.localChecks at once, in ticket order)' },
     { title: 'Review', detail: 'one adversarial reviewer per lens, posting to the PR' },
-    { title: 'Fix', detail: 'address findings, reply to each, get CI green' },
+    { title: 'Fix', detail: 'address findings and push (local checks), wait for CI, repeat on failure' },
     { title: 'Verdict', detail: 'CI, findings, acceptance criteria, escalation rules' },
-    { title: 'Merge', detail: 'serialised: update branch on GitHub, CI, merge, clean up; or label for a human' },
+    { title: 'Merge', detail: 'serialised: update branch on GitHub, CI, merge; then teardown hooks and worktree removal; or label for a human' },
   ],
 }
 
@@ -22,12 +22,12 @@ const NS = 'ic:'
 
 const tickets = (Array.isArray(args) ? args : (args?.tickets ?? [])).map(Number)
 if (tickets.length === 0 || tickets.some(n => !Number.isInteger(n) || n <= 0)) {
-  throw new Error(`work-tickets expects args { tickets: [<issue numbers>], config, repo }, got tickets ${JSON.stringify(args?.tickets ?? args)}`)
+  throw new Error(`factory-workflow expects args { tickets: [<issue numbers>], config, repo }, got tickets ${JSON.stringify(args?.tickets ?? args)}`)
 }
 const REPO = args?.repo?.name
 const BASE = args?.repo?.defaultBranch
 if (typeof REPO !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(REPO) || typeof BASE !== 'string' || !BASE) {
-  throw new Error('work-tickets needs args.repo = { name: "owner/repo", defaultBranch: "<branch>" } (from gh repo view --json nameWithOwner,defaultBranchRef)')
+  throw new Error('factory-workflow needs args.repo = { name: "owner/repo", defaultBranch: "<branch>" } (from gh repo view --json nameWithOwner,defaultBranchRef)')
 }
 
 const DEFAULT_LENSES = [
@@ -72,7 +72,7 @@ const DEFAULT_ESCALATION_RULES = [
   { name: 'migrations', paths: ['**/migrations/**', '**/migrate/**'] },
 ]
 
-const KNOWN_SECTIONS = ['$schema', 'commands', 'conventions', 'worktrees', 'hooks', 'board', 'eligibility', 'review', 'escalation', 'merge', 'models']
+const KNOWN_SECTIONS = ['$schema', 'commands', 'conventions', 'worktrees', 'hooks', 'board', 'eligibility', 'review', 'escalation', 'merge', 'models', 'concurrency']
 const MODEL_STAGES = ['default', 'implement', 'review', 'fix', 'verdict', 'merge']
 
 /** Applies defaults to the repo's .claude/tickets.json and rejects anything malformed. */
@@ -218,8 +218,16 @@ function resolveConfig(raw) {
     else models[k] = str(v, `models.${k}`)
   }
 
+  // How many agents that run local commands (installs, tests, git hooks, teardown) may run at once.
+  // args.concurrency.localChecks (from /ic:factory --local-checks N) overrides the repo's value.
+  const cc = obj(root.concurrency, 'concurrency')
+  const localChecks = args?.concurrency?.localChecks ?? cc.localChecks ?? 2
+  if (!Number.isInteger(localChecks) || localChecks < 1 || localChecks > 16) {
+    errors.push(`concurrency.localChecks (or --local-checks) must be a whole number from 1 to 16, not ${JSON.stringify(localChecks)}`)
+  }
+
   if (errors.length > 0) throw new Error(`.claude/tickets.json is invalid:\n- ${errors.join('\n- ')}`)
-  return { commands, conventions, worktrees, hooks, board, lenses, escalation, merge, models }
+  return { commands, conventions, worktrees, hooks, board, lenses, escalation, merge, models, localChecks }
 }
 
 const CFG = resolveConfig(args?.config)
@@ -275,15 +283,24 @@ function boardSection(n, actions) {
   )
 }
 
-function projectSection(n, { withSetup = false } = {}) {
+function projectSection(n, { withSetup = false, readOnly = false } = {}) {
   const cmd = (label, c, fallback) => `- ${label}: ${c ? code(c) : fallback}`
   const lines = [
     `- Repository: ${REPO}. Pass ${code(`--repo ${REPO}`)} to gh when you aren't in the worktree.`,
     `- Default branch: ${BASE}`,
     `- Worktree: ${worktree(n)}. ${ROOT_NOTE} Start every command with ${code(`cd ${worktree(n)} && …`)}; never run git or build commands in $ROOT itself.`,
-    cmd('Test command (before each commit)', CFG.commands.test, "not configured: find the project's unit test command"),
-    cmd('Other checks (before pushing)', CFG.commands.check, "not configured: run the project's lint and type checks if it has them"),
   ]
+  if (readOnly) {
+    lines.push(
+      '- Read only: run no tests, builds, installs, linters or git hooks. Only a limited number of agents may run local checks ' +
+        'at once, and CI runs them for this PR anyway. Read code and use gh.',
+    )
+  } else {
+    lines.push(
+      cmd('Test command (before each commit)', CFG.commands.test, "not configured: find the project's unit test command"),
+      cmd('Other checks (before pushing)', CFG.commands.check, "not configured: run the project's lint and type checks if it has them"),
+    )
+  }
   if (withSetup) {
     lines.push(`- Branch name: ${code(fill(CFG.worktrees.branch, { issue: n }))} ({type} is fix, feat, chore, docs, perf, refactor, test or ci; {slug} is a few words from the title)`)
     const setup = [CFG.commands.setup, ...CFG.hooks.afterWorktreeCreate.map(h => fill(h, { issue: n }))].filter(Boolean)
@@ -403,10 +420,36 @@ const FIX_SCHEMA = {
   type: 'object',
   properties: {
     outcome: { type: 'string', enum: ['pushed', 'stopped'] },
-    ciGreen: { type: 'boolean' },
     summary: { type: 'string' },
   },
-  required: ['outcome', 'ciGreen', 'summary'],
+  required: ['outcome', 'summary'],
+}
+
+const CI_SCHEMA = {
+  type: 'object',
+  properties: {
+    green: { type: 'boolean', description: 'Every check on the current head passed (skipped counts as passed)' },
+    failures: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { name: { type: 'string' }, summary: { type: 'string', description: 'Why it failed, from the logs' } },
+        required: ['name', 'summary'],
+      },
+    },
+    rateLimited: RATE_LIMITED,
+  },
+  required: ['green', 'failures'],
+}
+
+const CLEANUP_SCHEMA = {
+  type: 'object',
+  properties: {
+    removed: { type: 'boolean', description: 'The worktree no longer exists' },
+    hookFailures: { type: 'array', items: { type: 'string' }, description: 'Each teardown command that failed, with why' },
+    summary: { type: 'string' },
+  },
+  required: ['removed', 'hookFailures', 'summary'],
 }
 
 const FACTS_SCHEMA = {
@@ -511,6 +554,38 @@ const serialised = fn => {
 }
 
 /**
+ * Limits how many agents that run local commands (installs, tests, git hooks, teardown) run at once.
+ * Everything else (reviews, CI waits, verdicts, merges) only talks to GitHub and runs unlimited,
+ * up to the runtime's own agent cap. Waiters are served by priority, then in the order they asked,
+ * so tickets start in the order given and in-flight PRs are finished before new tickets start.
+ */
+const PRIORITY = { implement: 1, fix: 2, cleanup: 3 }
+const local = (() => {
+  let active = 0
+  let seq = 0
+  const waiting = []
+  const next = () => {
+    while (active < CFG.localChecks && waiting.length > 0) {
+      waiting.sort((a, b) => b.priority - a.priority || a.seq - b.seq)
+      active++
+      waiting.shift().resolve()
+    }
+  }
+  return async (priority, fn) => {
+    await new Promise(resolve => {
+      waiting.push({ priority, seq: seq++, resolve })
+      next()
+    })
+    try {
+      return await fn()
+    } finally {
+      active--
+      next()
+    }
+  }
+})()
+
+/**
  * The merge gate, enforced here rather than trusted to the verdict agent:
  * a `merge` decision only stands if every condition behind it holds.
  */
@@ -544,8 +619,33 @@ function escalationsFrom(facts) {
 
 log(
   `${REPO} → ${BASE}. Lenses: ${CFG.lenses.map(l => l.key).join(', ')}. Board: ${CFG.board.type}. ` +
-    `Merge: ${CFG.merge.enabled ? CFG.merge.method : `off (label ${CFG.merge.readyLabel})`}.`,
+    `Merge: ${CFG.merge.enabled ? CFG.merge.method : `off (label ${CFG.merge.readyLabel})`}. ` +
+    `Local checks: at most ${CFG.localChecks} at once; tickets start in order ${tickets.map(t => `#${t}`).join(', ')}.`,
 )
+
+const CI_ATTEMPTS = 3
+
+/** After a merge: teardown hooks (local, so limited) then worktree removal. Returns a line for the summary. */
+async function cleanup(ticket, pr) {
+  const teardown = CFG.hooks.beforeWorktreeRemove.map(h => fill(h, { issue: ticket, pr }))
+  const run = () =>
+    agent(
+      `PR #${pr} (issue #${ticket}) has merged. Clean up its worktree ${worktree(ticket)}; ${ROOT_NOTE}\n` +
+        (teardown.length
+          ? `1. From inside the worktree, run each teardown command in order. If one fails, record it in hookFailures and carry on:\n` +
+            teardown.map(t => `   - ${code(t)}`).join('\n') +
+            '\n2. '
+          : '1. ') +
+        `Remove the worktree: git -C "$ROOT" worktree remove ${worktree(ticket)}. If git refuses because of modified or ` +
+        `untracked files, list them in the summary and leave the worktree; never use --force. ` +
+        `Never run other git commands in $ROOT's own checkout.`,
+      { ...modelFor('merge'), effort: 'low', phase: 'Merge', label: `clean up #${ticket}`, schema: CLEANUP_SCHEMA },
+    )
+  const clean = teardown.length ? await local(PRIORITY.cleanup, run) : await run()
+  if (!clean) return 'Cleanup failed before reporting; the worktree may still exist.'
+  const failures = clean.hookFailures.length ? ` Teardown failures: ${clean.hookFailures.join('; ')}.` : ''
+  return `${clean.removed ? 'Worktree removed.' : 'Worktree kept.'}${failures} ${clean.summary}`.trim()
+}
 
 // ---------------------------------------------------------------------------
 // Pipeline
@@ -556,13 +656,13 @@ const results = await pipeline(
 
   // 1. Implement
   async (_, n) => {
-    const impl = await agent(
+    const impl = await local(PRIORITY.implement, () => agent(
       `Implement mode. Issue #${n}. Implement the issue and open a PR, following your instructions.\n\n` +
         `${projectSection(n, { withSetup: true })}\n\n${escalationSummary()}\n\n` +
         `${boardSection(n, ['start', 'review', 'ready', 'add', 'show'])}\n\n` +
         `When you stop, label an existing PR ${code(CFG.merge.humanLabel)}.`,
       { agentType: `${NS}ticket-implementer`, ...modelFor('implement'), phase: 'Implement', label: `implement #${n}`, schema: IMPLEMENT_SCHEMA },
-    )
+    ))
     if (!impl) return stop(n, null, 'stopped', 'The implementer agent failed before reporting.')
     if (impl.outcome !== 'pr_opened' || !impl.pr) return stop(n, impl.pr, impl.pr ? 'needs-human' : 'stopped', impl.summary)
     log(`#${n}: PR #${impl.pr} opened`)
@@ -577,7 +677,7 @@ const results = await pipeline(
       CFG.lenses.map(lens => () =>
         withRetry(
           `Lens: ${lens.key}. ${lens.focus}\n\nReview PR #${pr}, which closes issue #${ticket}. ` +
-            `Post your comment, then return your findings.\n\n${projectSection(ticket)}`,
+            `Post your comment, then return your findings.\n\n${projectSection(ticket, { readOnly: true })}`,
           { agentType: `${NS}pr-reviewer`, ...modelFor('review'), phase: 'Review', label: `${lens.key} #${ticket}`, schema: REVIEW_SCHEMA },
         ),
       ),
@@ -605,25 +705,57 @@ const results = await pipeline(
     return { ...state, findings, missingLenses: missing }
   },
 
-  // 3. Fix findings and CI
+  // 3. Fix: address findings and push (local checks), then wait for CI (GitHub only); repeat on CI failure
   async state => {
     if (state.done) return state
     const { ticket, pr } = state
-    const fix = await agent(
-      `Fix mode. Issue #${ticket}, PR #${pr}. The pipeline reviewers have posted their comments. ` +
-        `Address them and get CI green, following your instructions.\n\n${projectSection(ticket)}\n\n` +
-        `${boardSection(ticket, ['add'])}\n\nWhen you stop, label the PR ${code(CFG.merge.humanLabel)}.`,
-      { agentType: `${NS}ticket-implementer`, ...modelFor('fix'), phase: 'Fix', label: `fix #${ticket}`, schema: FIX_SCHEMA },
-    )
-    if (!fix || fix.outcome === 'stopped') {
-      return stop(ticket, pr, 'needs-human', fix?.summary ?? 'The fix agent failed before reporting.')
+    const tail =
+      `\n\n${projectSection(ticket)}\n\n${boardSection(ticket, ['add'])}\n\n` +
+      `Push your fixes and return; don't wait for CI, the workflow does. When you stop, label the PR ${code(CFG.merge.humanLabel)}.`
+    const opts = { agentType: `${NS}ticket-implementer`, ...modelFor('fix'), phase: 'Fix' }
+    const summaries = []
+    // With no findings and every lens posted, there's nothing to answer: go straight to CI.
+    let prompt =
+      state.findings.length === 0 && state.missingLenses.length === 0
+        ? null
+        : `Fix mode. Issue #${ticket}, PR #${pr}. The pipeline reviewers have posted their comments. ` +
+          `Address them, following your instructions.${tail}`
+    for (let round = 1; round <= CI_ATTEMPTS; round++) {
+      if (prompt) {
+        const fix = await local(PRIORITY.fix, () =>
+          agent(prompt, { ...opts, label: round === 1 ? `fix #${ticket}` : `ci fix #${ticket} (${round})`, schema: FIX_SCHEMA }),
+        )
+        if (!fix || fix.outcome === 'stopped') {
+          return stop(ticket, pr, 'needs-human', fix?.summary ?? 'The fix agent failed before reporting.')
+        }
+        summaries.push(fix.summary)
+      }
+      const ci = await withRetry(
+        `Wait for CI on PR #${pr} in ${REPO}'s current head and report the result. Change nothing.\n` +
+          `1. ${CI_WAIT.replace('<PR>', pr)}\n` +
+          `2. If every check passed (skipped counts as passed), return green true and no failures.\n` +
+          `3. Otherwise return green false and, for each failing check, its name and a short summary of why it failed: ` +
+          `read gh run view <run-id> --repo ${REPO} --log-failed and quote the decisive lines (error, failing test, file:line).`,
+        { ...modelFor('fix'), effort: 'low', phase: 'Fix', label: `ci #${ticket}${round > 1 ? ` (${round})` : ''}`, schema: CI_SCHEMA },
+      )
+      // If CI couldn't be read, carry on: the verdict checks CI itself and blocks unless it is green.
+      if (!ci || ci.rateLimited || ci.green) return { ...state, fix: summaries.join(' ') }
+      const failing = ci.failures.map(f => `- ${f.name}: ${f.summary}`).join('\n') || '- (no failure details were reported)'
+      log(`#${ticket}: CI failed (${ci.failures.map(f => f.name).join(', ') || 'unknown'}), round ${round}/${CI_ATTEMPTS}`)
+      if (round === CI_ATTEMPTS) {
+        return { ...state, ciFailed: ci.failures.map(f => `CI still failing after ${CI_ATTEMPTS} CI runs with fixes between them: ${f.name}: ${f.summary}`) }
+      }
+      prompt =
+        `CI mode. Issue #${ticket}, PR #${pr}. These checks failed on the PR's current head:\n${failing}\n` +
+        `Reproduce each failure locally where you can, fix it, and push, following your instructions. If a failure is ` +
+        `outside this PR (flaky infrastructure, an unrelated broken test on ${BASE}), stop instead.${tail}`
     }
-    return { ...state, fix: fix.summary }
   },
 
   // 4. Verdict: the agent judges CI, findings and criteria; escalation is matched here, in code
   async state => {
     if (state.done) return state
+    if (state.ciFailed) return { ...state, merge: false, reasons: state.ciFailed }
     const { ticket, pr } = state
     const missingNote =
       state.missingLenses.length > 0
@@ -638,7 +770,7 @@ const results = await pipeline(
       () =>
         withRetry(
           `PR #${pr} closes issue #${ticket}. Decide whether it can be merged without a human, following your instructions. ` +
-            `Escalation rules are checked separately; ignore them.${missingNote}\n\n${projectSection(ticket)}`,
+            `Escalation rules are checked separately; ignore them.${missingNote}\n\n${projectSection(ticket, { readOnly: true })}`,
           { agentType: `${NS}pr-verdict`, ...modelFor('verdict'), phase: 'Verdict', label: `verdict #${ticket}`, schema: VERDICT_SCHEMA },
         ),
       () =>
@@ -691,7 +823,6 @@ const results = await pipeline(
     }
 
     const label = `add the ${CFG.merge.humanLabel} label to the PR`
-    const teardown = CFG.hooks.beforeWorktreeRemove.map(h => fill(h, { issue: ticket, pr }))
     const steps = [
       `Update the branch if it is behind ${BASE}: gh api -X PUT repos/${REPO}/pulls/${pr}/update-branch ` +
         `(HTTP 202 means accepted; it can take a few seconds to show up in gh pr view ${pr} ${ghRepo} --json headRefOid). ` +
@@ -705,14 +836,6 @@ const results = await pipeline(
     if (b.type === 'commands' && b.commands.done) steps.push(`Board: run ${code(fill(b.commands.done, { issue: ticket }))} from the worktree.`)
     if (b.type === 'commands' && b.commands.show) steps.push(`Board: run ${code(fill(b.commands.show, { issue: ticket }))} and report the card's status.`)
     if (b.type === 'github-project') steps.push(`Board: if issue #${ticket} isn't already in "${b.columns.done}", move it there (see Board below), then report its status.`)
-    if (teardown.length) {
-      steps.push(
-        `From inside the worktree, run each teardown command in order. If one fails, note it in the summary and carry on:\n` +
-          teardown.map(t => `   - ${code(t)}`).join('\n'),
-      )
-    }
-    steps.push(`Remove the worktree: git -C "$ROOT" worktree remove ${worktree(ticket)}. Never run other git commands in $ROOT's own checkout.`)
-
     return serialised(async () => {
       const finish = await withRetry(
         `Merge PR #${pr} (issue #${ticket}) in ${REPO}. Don't rebase or push from the local worktree: GitHub updates the branch ` +
@@ -728,6 +851,11 @@ const results = await pipeline(
       }
       log(`#${ticket}: ${finish.outcome}`)
       return stop(ticket, pr, finish.outcome, finish.summary)
+    }).then(async result => {
+      // Cleanup runs outside the merge queue, so the next merge doesn't wait for it.
+      if (result.outcome !== 'merged') return result
+      const clean = await cleanup(ticket, pr)
+      return { ...result, summary: `${result.summary} ${clean}` }
     })
   },
 )
