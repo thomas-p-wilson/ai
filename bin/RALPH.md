@@ -109,7 +109,7 @@ If ALL stories are complete and passing, close the loop before replying:
 
 1. Read `sourceDoc` from `prd.json`. If it's present and the file exists:
    - Update its `<implementation>` block: `<status>complete</status>`, `<completed>{{today's date}}</completed>`.
-   - If a sibling `idea.md` exists in the same directory (i.e. `docs/features/{{slug}}/idea.md`) and its status isn't already `shipped`, update it to `shipped`.
+   - If a sibling `idea.md` exists in the same directory (i.e. `docs/features/{{slug}}/idea.md`) and its status isn't already `shipped`, update it to `shipped`: the `status:` line in its frontmatter (also set `updated:` to today), or the `**Status**:` bullet in an older file.
    - Commit these doc updates too.
 2. Unless the environment variable `RALPH_SKIP_PR` is set to `1`, push the branch and open a PR:
    - Push: `git push -u origin {{branchName}}`

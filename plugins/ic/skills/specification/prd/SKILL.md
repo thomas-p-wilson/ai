@@ -18,7 +18,7 @@ A PRD for an existing product is fine (a new initiative inside it). A completed 
 
 - No arguments: Start a new PRD
 - `--resume`: List incomplete PRDs and continue working on one
-- `--idea <slug>`: Start from an entry in `<project-root>/docs/features/{{slug}}/idea.md` (as written by `/ic:ideate`) or a `<project-root>/docs/features/{{slug}}/design.md` (as written by `/ic:brainstorm`)
+- `--idea <slug>`: Start from `<project-root>/docs/features/{{slug}}/idea.md` (as written by `/ic:ideate`) or a `<project-root>/docs/features/{{slug}}/design.md` (as written by `/ic:brainstorm`)
 - Any other text: Use as initial idea/context for a new PRD
 
 ## Initialization
@@ -32,9 +32,9 @@ A PRD for an existing product is fine (a new initiative inside it). A completed 
 
 **If `--idea <slug>` is present:**
 1. Look for `<project-root>/docs/features/{{slug}}/design.md` first (a brainstormed, already-explored idea). If found, read it in full — it replaces Phase 1 (Idea Capture) and Phase 2 (Tech Stack): use its "Approach Chosen," "Key Decisions," and "Existing code reused" sections directly, and confirm them with the user in one message rather than re-asking.
-2. Otherwise look for the matching entry in `<project-root>/docs/features/{{slug}}/idea.md` (a raw, unexplored idea). If found, use its one-liner/notes as the Phase 1 starting point — this only seeds Phase 1, since it hasn't been explored yet. Proceed through the remaining phases as normal.
-3. If neither is found, tell the user and fall back to starting new.
-4. On completion, update the source entry's status to `in-prd` (in `<project-root>/docs/features/{{slug}}/idea.md` and/or the idea's own metadata if `<project-root>/docs/features/{{slug}}/design.md` tracks it).
+2. Otherwise read `<project-root>/docs/features/{{slug}}/idea.md` (a raw, unexplored idea). If found, use its one-line summary and notes as the Phase 1 starting point — this only seeds Phase 1, since it hasn't been explored yet. Proceed through the remaining phases as normal.
+3. If there's no `docs/features/{{slug}}/` but `~/.local/claude/@intellect-collective/ideas/{{slug}}/` exists, it's an idea in the user's personal inbox: offer to move that folder into `<project-root>/docs/features/{{slug}}/` (as `/ic:ideate` promotes ideas) and continue from there; if they decline, fall back to starting new. If neither exists anywhere, tell the user and fall back to starting new.
+4. As soon as you start, if `<project-root>/docs/features/{{slug}}/idea.md` exists, set the idea's `status` (the `status:` line in its frontmatter, or the `**Status**:` bullet in an older file) and bump its `updated` date if it has one to `in-prd`. Write the PRD into the same `{{slug}}` folder.
 5. Because an idea reached `/ic:prd` deliberately (via `ideate`/`brainstorm`), skip the Phase 0 check.
 
 **If starting new (no flags):**

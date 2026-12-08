@@ -16,7 +16,7 @@ One table: everything sitting in `<project-root>/docs/features/*`, at whatever s
    - `cr.md` present → **CRD** — read `<meta><status>` (type) and `<implementation><status>` (default `not-started` if the block predates this field, i.e. an older CRD)
    - `prd.md` present (no `cr.md`) → **PRD** — read `<meta><status>` (document-drafted state), the TBD count from `what-next.md`, and `<implementation><status>`
    - `design.md` present, no `prd.md`/`cr.md` → **Design** — read the Mode (Quick/Deep/Grill) from its header
-   - `idea.md` only → **Idea** — read its `Status` field directly (`raw`/`exploring`/`in-prd`/`in-crd`/`shipped`/`shelved`)
+   - `idea.md` only → **Idea** — read its status directly (`raw`/`exploring`/`in-prd`/`in-crd`/`shipped`/`shelved`): the `status:` line in its frontmatter, or the `**Status**:` bullet in an older file
 
    A `cr.md` next to an `idea.md` whose status is `in-crd` or `shipped` is the same item (the CRD was started with `/ic:crd --idea`), so show just the CRD row. If the `idea.md` has any other status it's unrelated (the two pipelines share the `docs/features/` namespace), so report both as separate rows rather than picking one.
 3. If `<project-root>/prd.json` exists, read it and `progress.txt`:

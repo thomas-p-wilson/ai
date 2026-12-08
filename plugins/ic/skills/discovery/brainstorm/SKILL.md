@@ -9,7 +9,9 @@ Explore a feature idea through structured questions before committing to a PRD o
 
 **When to use:** Before `/ic:prd` or `/ic:crd`. When the idea is vague, has multiple valid approaches, the user wants to think through options, or the user has a formed plan they want challenged.
 
-**Not the same as `ideate`:** `ideate` captures a raw idea into a list with no discussion. Brainstorm takes one idea — freshly raised, or pulled off that list — and explores or stress-tests it until it resolves into a single chosen approach.
+**Not the same as `/ic:ideate`:** `/ic:ideate` writes raw ideas down with no discussion. Brainstorm takes one idea — freshly raised, or one captured with `/ic:ideate` — and explores or stress-tests it until it resolves into a single chosen approach.
+
+**Starting from a captured idea:** if the idea already has an `idea.md` (in `<project-root>/docs/features/{{slug}}/`, or in the personal inbox `~/.local/claude/@intellect-collective/ideas/{{slug}}/`), read it first, reuse its slug, save `design.md` in that same folder, and as soon as you start set the idea's `status` (the `status:` line in its frontmatter, or the `**Status**:` bullet in an older file) and bump its `updated` date if it has one to `exploring`. An inbox idea has to be moved into the project (`/ic:ideate` can promote it) before `/ic:crd --idea` or `/ic:prd --idea` will find it; say so at the end.
 
 ## Complexity Signals
 
