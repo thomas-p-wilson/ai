@@ -30,12 +30,12 @@ Check the chosen tickets against the `eligibility` rules:
 
 - With `eligibility.selectCommand`, run it with `{tickets}` replaced by the comma-separated numbers and use its `selection`.
 - With only `eligibility.command`, run it and work out the selection from its report.
-- Otherwise apply the rules in `config.md` to just these tickets yourself.
+- Otherwise follow "Building the report" in `config.md`, applying the rules to just these tickets. You still need every open issue for blockers and unblocks, and the open PRs for overlaps.
 
 Then:
 
 - **Tickets not eligible:** name each ticket and its reasons, then ask whether to go ahead with them anyway. The user naming a ticket allows working on it outside the Ready column. It doesn't fix a missing acceptance criterion, though, so recommend dropping tickets without acceptance criteria or with open blockers.
-- **Overlapping tickets:** the overlapping tickets will probably conflict. Ask whether to run them in this batch anyway (merges are serialised and each branch is updated before merging, so it usually works out) or to leave the later ones for a second run.
+- **Overlapping tickets:** tickets that list the same affected file, or one an open PR changes, will probably conflict. Ask whether to run them in this batch anyway (merges are serialised and each branch is updated before merging, so it usually works out) or to leave the later ones for a second run.
 
 When nothing needs asking, don't ask. Say which tickets are starting and what they'll unblock, then go on. If `merge.enabled` is false, say that passing PRs will be labelled for merging rather than merged.
 
