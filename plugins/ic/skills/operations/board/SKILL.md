@@ -24,13 +24,19 @@ One table: everything sitting in `<project-root>/docs/features/*`, at whatever s
    - **`idea.md` only → Idea.** Read its status (`raw`, `exploring`, `in-prd`, `in-crd`, `shipped`, `shelved`): the `status:` line in its frontmatter, or the `**Status**:` bullet in an older file.
 
    An `idea.md` next to a CRD or PRD is normally the same item (started with `--idea`), so it adds nothing to the row. Older projects may have an idea that only shares the folder with an unrelated CRD or PRD: its status is `raw`, `exploring` or `shelved`, or `in-prd` next to a `cr.md`, or `in-crd` next to a `prd.md`. List that idea as its own row.
-3. **Ralph progress**, for every CRD or PRD whose `<implementation><status>` is `in-progress`:
-   - If `<project-root>/prd.json` exists and its `sourceDoc` points at this item, use it.
-   - Otherwise, if `<ralph-branch>` is set and the branch exists locally, read the copy on that branch: `git show <ralph-branch>:prd.json`. Ralph commits `prd.json` with every story, so this is current even when Ralph runs in another worktree or the branch isn't checked out.
-   - Count the stories with `passes: true` against the total in `userStories`, giving `N/M stories`.
-   - If neither copy can be read, show `in progress (no prd.json found)`.
+3. **Ralph runs.** `/ic:ralph-prep` commits a run's setup on its own branch (`ralph/<slug>`, or `ralph/<slug>-2` and so on), so the document in the current checkout can still say `not-started` while Ralph works. For every CRD or PRD that isn't `filed`:
+   - **Find the run's branch:**
+     - `<ralph-branch>`, if the document in this checkout names one;
+     - otherwise the newest local branch named `ralph/<slug>` or `ralph/<slug>-<n>` (`git for-each-ref --sort=-committerdate --format='%(refname:short)' 'refs/heads/ralph/<slug>' 'refs/heads/ralph/<slug>-*'`).
+   - **Read the state from that branch, not from this checkout:**
+     - the document's `<implementation>` block: `git show <branch>:docs/features/<slug>/cr.md` (or `prd.md`);
+     - its `prd.json`: `git show <branch>:prd.json` while the run is going. After completion, `ralph.sh` moves it to `docs/features/<slug>/ralph/prd.json`.
 
-   A `<project-root>/prd.json` whose `sourceDoc` is missing or matches no slug (hand-written, or its doc was moved or deleted) is listed separately under "Untracked Ralph run". Don't force it into the table.
+     Ralph commits both with every story, so this is current even when Ralph runs in another worktree.
+   - **While in progress,** count the stories with `passes: true` against the total in `userStories`, giving `N/M stories`. If no `prd.json` can be read, show `in progress (no prd.json found)`.
+   - **Once complete,** take `<pr-url>` from the branch's copy of the document when this checkout's copy has none.
+
+   A `prd.json` in the project root whose `sourceDoc` is missing or matches no slug (hand-written, or its document was moved or deleted) is listed separately under "Untracked Ralph run". Don't force it into the table.
 4. **Filed issues**, for a CRD or PRD whose `<implementation><status>` is `filed`: read each issue in `<implementation><issues>` with `gh issue view <url> --json state,number` and show `issues #12 #13 (1/2 closed)`. Treat it as finished once every issue is closed. If `gh` can't check, show `filed`.
 5. **PR state**, for every item whose `<pr-url>` is set: run `gh pr view <pr-url> --json state,isDraft`, which only reads. Show `PR open` (or `PR draft`), `merged` or `PR closed`. If `gh` isn't installed, isn't logged in or fails, show `done` and add a one-line note that PR states couldn't be checked.
 6. **Last updated**, per slug: the date of the last commit to the folder, from `git log -1 --format=%cI -- docs/features/{{slug}}`. If the folder has uncommitted changes (`git status --porcelain -- <folder>`), or has never been committed, use the newest file modification time instead. For an idea, use its `updated` frontmatter date when that is newer. Sort the table by this date, most recent first.
@@ -78,5 +84,5 @@ Untracked Ralph run: prd.json (branch ralph/old-experiment, 2/4 stories); no mat
 
 ## Guardrails
 
-- Strictly read-only: never edit, move, or archive anything found while building the board. The only commands it runs are `git log`, `git status`, `git show`, `gh pr view`, and `gh issue view`.
+- Strictly read-only: never edit, move, or archive anything found while building the board. The only commands it runs are `git log`, `git status`, `git show`, `git for-each-ref`, `gh pr view`, and `gh issue view`.
 - Report state only. Don't recommend what to work on next or editorialize on priority; that's the user's call.

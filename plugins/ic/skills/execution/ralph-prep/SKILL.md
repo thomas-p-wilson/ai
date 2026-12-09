@@ -1,251 +1,129 @@
 ---
 name: ralph-prep
-description: "Convert a PRD or CRD to prd.json format for the Ralph autonomous agent system. Use when you have an existing PRD or CRD and need to convert it to Ralph's JSON format. Triggers on: convert this prd, turn this into ralph format, create prd.json from this, ralph json, break this CRD into stories."
-user-invocable: true
+description: "Convert a PRD or CRD to prd.json for the Ralph autonomous agent loop, and set up its branch so bin/ralph.sh can start straight away. Use when you have a PRD or CRD and want Ralph to build it. Triggers on: convert this prd, turn this into ralph format, create prd.json from this, ralph json, break this CRD into stories, prep this for Ralph."
 ---
 
-# Ralph Task Converter
+# Ralph prep
 
-Converts an existing PRD (`prd.md`) or CRD (`cr.md`) to the prd.json format that Ralph uses for autonomous execution.
+Converts a CRD (`cr.md`) or PRD (`prd.md`) into `prd.json`, Ralph's task list. It then puts that list on its own branch, committed, so `bin/ralph.sh` can start straight away. A plain description with no backing document works too.
 
----
+## 1. Check the source
 
-## The Job
+**CRD:**
 
-Take a PRD or CRD (markdown file or text) and convert it to `prd.json` in your ralph directory.
+- **Draft:** if `<meta><status>` is `draft`, list its `<tbd>` items and ask whether to settle them first (`/ic:crd --resume <slug>`) or convert anyway.
+- **Already filed:** if `<implementation><status>` is `filed`, its work was already filed as GitHub issues for `/ic:factory` (see `<implementation><issues>`). Say so and ask before converting, since both routes would build the same thing.
+- **Already running:** if it's `in-progress` or `complete`, a Ralph run already exists for it. Say which, and ask before starting another.
 
-**If converting a CRD:** first check its state. If `<meta><status>` is `draft`, list its `<tbd>` items and ask whether to settle them first (`/ic:crd --resume <slug>`) or convert anyway. If `<implementation><status>` is `filed`, its work was already filed as GitHub issues for `/ic:factory` (listed in `<implementation><issues>`): say so and ask before converting, since both routes would build the same thing. Then: its `<requirements>` (each already MoSCoW-prioritized) map to user stories directly — one requirement per story unless it fails the size rule below. Attach whichever of the CRD's `<acceptance-criteria>` entries verify that requirement (each criterion names its requirement in a `requirement` attribute; older CRDs may not, so match by content); carry over `<impact-analysis>` file paths into the story description where useful for context.
+**PRD:**
 
-**If converting a PRD:** first check its state the same way: `<meta><status>` of `draft` (or `in-progress` in an older PRD) means it has open `<tbd>` items, so list them and ask whether to settle them first (`/ic:prd --resume <slug>`) or convert anyway. If `<implementation><status>` is `filed`, its features were already filed as GitHub issues: say so and ask before converting. Then:
+- **Draft:** if `<meta><status>` is `draft` (or `in-progress` in an older PRD), list its open `<tbd>` items and ask whether to settle them first (`/ic:prd --resume <slug>`) or convert anyway.
+- **Filed, running or finished:** handle `filed`, `in-progress` and `complete` the same way as for a CRD.
 
-- **Read every feature file.** `prd.md` only lists each feature's name, summary and `file="features/<slug>.md"`. The description, acceptance criteria and dependencies live in those files, so read each linked file. Never convert from `prd.md` alone.
-- **Stories per feature.** Each must-have and should-have feature becomes one or more stories (split by the size rule below). Each story carries the feature's acceptance criteria that it satisfies. Every criterion must land in exactly one story.
+## 2. Turn it into stories
+
+**From a CRD:**
+
+- Each `<requirement>` becomes a story, or several when it breaks the size rule.
+- Each story carries the `<acceptance-criteria>` that verify its requirement. Each criterion names its requirement in a `requirement` attribute; older CRDs may not, so match those by content.
+- Put the `<impact-analysis>` file paths into story descriptions where they help.
+
+**From a PRD:**
+
+- **Read every feature file.** `prd.md` only lists each feature's name, summary and `file="features/<slug>.md"`. The description, acceptance criteria and dependencies live in those files. Never convert from `prd.md` alone.
+- **Must-have and should-have features** each become one or more stories, and each story carries the criteria it satisfies.
 - **Could-haves** become stories only if the user asks. Ask once, listing them. Won't-haves (`<out-of-scope>`) never do.
-- **Order** stories so a feature's stories come after those of every feature in its `<depends-on>`, then must-haves before should-haves.
-- **Context.** Carry the PRD's `<tech-stack>` and any `<non-functional>` requirements into the stories they constrain. For a brownfield PRD, use `PROJECT.md` to name likely files in story descriptions.
+- **Context:** carry the `<tech-stack>` and any `<non-functional>` requirements into the stories they constrain. For a brownfield PRD, use `PROJECT.md` to name likely files.
 
-**After writing `prd.json`**, update the source CRD/PRD's own `<implementation>` block (see `/ic:crd`'s and `/ic:prd`'s schemas): set `<status>in-progress</status>` and `<ralph-branch>` to the `branchName` you picked. This is what lets `bin/ralph.sh` find its way back to the source doc at completion, and what `/ic:board` reads to show live progress — don't skip it.
+**Traceability.** Every story lists what it implements in `sources`:
 
----
+- from a CRD: requirement and criterion IDs, e.g. `["R2", "AC3", "AC4"]`;
+- from a PRD: feature criteria, e.g. `["features/auth.md#AC1"]`.
 
-## Output Format
+A requirement the story implements without a criterion of its own is listed as `R<id>`.
 
-```json
-{
-  "project": "[Project Name]",
-  "branchName": "ralph/[feature-name-kebab-case]",
-  "description": "[Feature description from PRD title/intro]",
-  "sourceDoc": "docs/features/[slug]/cr.md",
-  "userStories": [
-    {
-      "id": "US-001",
-      "title": "[Story title]",
-      "description": "As a [user], I want [feature] so that [benefit]",
-      "acceptanceCriteria": [
-        "Criterion 1",
-        "Criterion 2",
-        "[Project quality check, e.g. Typecheck passes (`npm run typecheck`)]"
-      ],
-      "order": 1,
-      "passes": false,
-      "notes": ""
-    }
-  ]
-}
-```
+**Coverage check, before saving.** List every acceptance criterion of a must-have or should-have requirement or feature that no story's `sources` includes. Don't save until each one is covered, or the user has explicitly dropped it. Each criterion goes in exactly one story.
 
-`sourceDoc`: path (relative to the project root) to the `cr.md`/`prd.md` this run implements. `RALPH.md` reads it at completion to close the loop — update the doc's `<implementation>` status and, if there's a sibling `idea.md`, mark it shipped. Leave it out only when converting from a standalone description with no backing CRD/PRD file (then completion just reports progress without touching any doc).
+### Story size: the number one rule
 
----
+**Each story must be completable in one Ralph iteration, which is one fresh context window.** Ralph starts a new agent for every story, with no memory of the previous ones except `progress.txt`. A story that's too big runs out of context and leaves broken code.
 
-## Story Size: The Number One Rule
+- **Right-sized:** add a column and its migration; add a component to an existing page; change one server action; add a filter to a list; remove one endpoint and its callers.
+- **Too big, so split:**
+  - "Build the dashboard" becomes schema, queries, components, then filters.
+  - "Add authentication" becomes schema, middleware, login UI, then sessions.
+  - "Refactor the API" becomes one story per endpoint or pattern.
 
-**Each story must be completable in ONE Ralph iteration (one context window).**
+**Rule of thumb:** if you can't describe the change in 2–3 sentences, or it touches more than about 5 files, split it. Each piece must still be verifiable on its own.
 
-Ralph spawns a fresh agent instance per iteration (Claude Code by default, or Amp via `ralph.sh --tool amp`) with no memory of previous work. If a story is too big, the LLM runs out of context before finishing and produces broken code.
+### Order
 
-### Right-sized stories:
-- Add a database column and migration
-- Add a UI component to an existing page
-- Update a server action with new logic
-- Add a filter dropdown to a list
+Stories run in ascending `order`, so a story must never depend on a later one.
 
-### Too big (split these):
-- "Build the entire dashboard" - Split into: schema, queries, UI components, filters
-- "Add authentication" - Split into: schema, middleware, login UI, session handling
-- "Refactor the API" - Split into one story per endpoint or pattern
+- Within a PRD, a feature's stories come after those of every feature in its `<depends-on>`, then must-haves before should-haves.
+- Within a feature or requirement, order them schema and migrations first, then backend logic, then the UI that uses it, then views that combine several things.
 
-**Rule of thumb:** If you cannot describe the change in 2-3 sentences, it is too big.
+### Descriptions
 
----
+- **Additions and modifications:** "As a [user], I want [capability] so that [benefit]".
+- **Removals, refactors and pure technical work:** a plain imperative, e.g. "Remove the v1 `/export` endpoint and its client calls" or "Move the settings validators into `lib/validation`".
 
-## Story Ordering: Dependencies First
+### Acceptance criteria must be checkable
 
-Stories execute in ascending `order` (lowest first). Earlier stories must not depend on later ones.
+Every criterion must be something Ralph can actually check.
 
-**Correct order:**
-1. Schema/database changes (migrations)
-2. Server actions / backend logic
-3. UI components that use the backend
-4. Dashboard/summary views that aggregate data
+- **Good:** "Add `status` column to tasks with default `'pending'`"; "Filter dropdown offers All, Active, Completed"; "Clicking delete shows a confirmation dialog"; "`GET /v1/export` returns 404".
+- **Bad:** "Works correctly"; "Good UX"; "Handles edge cases".
 
-**Wrong order:**
-1. UI component (depends on schema that does not exist yet)
-2. Schema change
+Carry a CRD's or PRD's given/when/then criteria over as one line each: "Given X, when Y, then Z".
 
----
+**The project's own checks end every story.**
 
-## Acceptance Criteria: Must Be Verifiable
+1. **Find them.** If the repo has a `.claude/tickets.json`, its `commands.test` and `commands.check` are the agreed commands: use them. Otherwise look at `package.json` scripts, the `Makefile` or `justfile`, `pyproject.toml`, `Cargo.toml`, `go.mod`, and the CI config.
+2. **Name them by their real commands**, e.g. "Typecheck passes (`pnpm typecheck`)", "`cargo clippy -- -D warnings` passes", "Tests pass (`pytest`)".
+3. **Add them to every story:**
+   - the whole-project checks (type checking, linting, building);
+   - the test command, for stories with testable logic;
+   - for stories that change UI, also "Verify in browser using available browser testing tools". Ralph uses browser tools when it has them, and otherwise notes that manual checking is needed.
 
-Each criterion must be something Ralph can CHECK, not something vague.
+If the project has no checks at all, use "Project builds and runs", and say so when you report.
 
-### Good criteria (verifiable):
-- "Add `status` column to tasks table with default 'pending'"
-- "Filter dropdown has options: All, Active, Completed"
-- "Clicking delete shows confirmation dialog"
-- "Typecheck passes (`pnpm typecheck`)"
-- "Tests pass (`pytest`)"
+## 3. Write prd.json
 
-### Bad criteria (vague):
-- "Works correctly"
-- "User can do X easily"
-- "Good UX"
-- "Handles edge cases"
-
-### Always include the project's own checks as the final criteria
-
-Before writing any stories, find out which quality checks this project actually has: look at `package.json` scripts, `Makefile`/`justfile` targets, `pyproject.toml`, `Cargo.toml`, `go.mod`, and the CI config. Then name them concretely, using the commands the project really runs, for example:
-
-```
-"Typecheck passes (`pnpm typecheck`)"        // TypeScript project with a typecheck script
-"Lint passes (`ruff check .`)"               // Python project using ruff
-"`cargo clippy -- -D warnings` passes"       // Rust
-"`go vet ./...` passes"                      // Go
-```
-
-Every story gets the checks that apply to the whole project (type checking, linting, building). If the project has none at all, use `"Project builds and runs"` and say so when you report the conversion.
-
-For stories with testable logic, also include the test command:
-```
-"Tests pass (`<the project's test command>`)"
-```
-
-### For stories that change UI, also include:
-```
-"Verify in browser using available browser testing tools"
-```
-
-Frontend stories are NOT complete until visually verified. If browser testing tools are configured (e.g. via MCP), Ralph will use them to navigate to the page, interact with the UI, and confirm changes work — otherwise it notes in the progress log that manual verification is still needed (see RALPH.md's "Browser Testing" section).
-
----
-
-## Conversion Rules
-
-1. **Each user story becomes one JSON entry**
-2. **IDs**: Sequential (US-001, US-002, etc.)
-3. **`order`**: Sequential, starting at 1 — assign by dependency order, then document order (lowest `order` runs first)
-4. **All stories**: `passes: false` and empty `notes`
-5. **branchName**: Derive from feature name, kebab-case, prefixed with `ralph/`
-6. **Always add**: the project's own quality checks (see above) to every story's acceptance criteria
-7. **sourceDoc**: Path to the CRD/PRD file being converted, if one exists
-
----
-
-## Splitting Large PRDs
-
-If a PRD has big features, split them:
-
-**Original:**
-> "Add user notification system"
-
-**Split into:**
-1. US-001: Add notifications table to database
-2. US-002: Create notification service for sending notifications
-3. US-003: Add notification bell icon to header
-4. US-004: Create notification dropdown panel
-5. US-005: Add mark-as-read functionality
-6. US-006: Add notification preferences page
-
-Each is one focused change that can be completed and verified independently.
-
----
-
-## Example
-
-**Input PRD** (`docs/features/task-status/prd.md`):
-```markdown
-# Task Status Feature
-
-Add ability to mark tasks with different statuses.
-
-## Requirements
-- Toggle between pending/in-progress/done on task list
-- Filter list by status
-- Show status badge on each task
-- Persist status in database
-```
-
-**Output prd.json:**
 ```json
 {
   "project": "TaskApp",
   "branchName": "ralph/task-status",
-  "description": "Task Status Feature - Track task progress with status indicators",
-  "sourceDoc": "docs/features/task-status/prd.md",
+  "description": "Task status: track progress with status indicators",
+  "sourceDoc": "docs/features/task-status/cr.md",
   "userStories": [
     {
       "id": "US-001",
       "title": "Add status field to tasks table",
-      "description": "As a developer, I need to store task status in the database.",
+      "description": "Add a status column to tasks so each task can record its progress.",
       "acceptanceCriteria": [
         "Add status column: 'pending' | 'in_progress' | 'done' (default 'pending')",
-        "Generate and run migration successfully",
-        "Typecheck passes (`npm run typecheck`)"
+        "Given an existing task, when the migration runs, then its status is 'pending'",
+        "Migration runs cleanly (`pnpm db:migrate`)",
+        "Typecheck passes (`pnpm typecheck`)"
       ],
+      "sources": ["R1", "AC1"],
       "order": 1,
       "passes": false,
       "notes": ""
     },
     {
       "id": "US-002",
-      "title": "Display status badge on task cards",
-      "description": "As a user, I want to see task status at a glance.",
+      "title": "Show a status badge on task cards",
+      "description": "As a user, I want to see each task's status at a glance.",
       "acceptanceCriteria": [
-        "Each task card shows colored status badge",
-        "Badge colors: gray=pending, blue=in_progress, green=done",
-        "Typecheck passes (`npm run typecheck`)",
+        "Given a task in progress, when the list loads, then its card shows a blue 'In progress' badge",
+        "Typecheck passes (`pnpm typecheck`)",
+        "Tests pass (`pnpm test`)",
         "Verify in browser using available browser testing tools"
       ],
+      "sources": ["R2", "AC2"],
       "order": 2,
-      "passes": false,
-      "notes": ""
-    },
-    {
-      "id": "US-003",
-      "title": "Add status toggle to task list rows",
-      "description": "As a user, I want to change task status directly from the list.",
-      "acceptanceCriteria": [
-        "Each row has status dropdown or toggle",
-        "Changing status saves immediately",
-        "UI updates without page refresh",
-        "Typecheck passes (`npm run typecheck`)",
-        "Verify in browser using available browser testing tools"
-      ],
-      "order": 3,
-      "passes": false,
-      "notes": ""
-    },
-    {
-      "id": "US-004",
-      "title": "Filter tasks by status",
-      "description": "As a user, I want to filter the list to see only certain statuses.",
-      "acceptanceCriteria": [
-        "Filter dropdown: All | Pending | In Progress | Done",
-        "Filter persists in URL params",
-        "Typecheck passes (`npm run typecheck`)",
-        "Verify in browser using available browser testing tools"
-      ],
-      "order": 4,
       "passes": false,
       "notes": ""
     }
@@ -253,39 +131,49 @@ Add ability to mark tasks with different statuses.
 }
 ```
 
----
+- **IDs:** sequential, `US-001`, `US-002`, …
+- **`order`:** sequential from 1, in dependency order.
+- **Every story** starts with `passes: false` and empty `notes`.
+- **`branchName`:** `ralph/<slug>`, where the slug is the source document's folder name. For a plain description, use a kebab-case name. If that branch already exists, add `-2`, `-3` and so on, and say why.
+- **`sourceDoc`:** the CRD's or PRD's path relative to the project root. Leave it out only for a plain description. At completion, Ralph updates the document's `<implementation>` block and marks a sibling `idea.md` as shipped.
 
-## Archiving Previous Runs
+## 4. Set up the branch
 
-**Before writing a new prd.json, check if there is an existing one from a different feature:**
+`bin/ralph.sh` refuses to start with uncommitted changes, so commit the run's files on its own branch.
 
-1. Read the current `prd.json` if it exists
-2. Check if `branchName` differs from the new feature's branch name
-3. If different AND `progress.txt` has content beyond the header:
-   - Create archive folder: `archive/YYYY-MM-DD-feature-name/`
-   - Copy current `prd.json` and `progress.txt` to archive
-   - Reset `progress.txt` with fresh header
+1. **Find the default branch:** `git symbolic-ref --short refs/remotes/origin/HEAD` (strip `origin/`). If that fails, use `gh repo view --json defaultBranchRef`, and if that fails too, the current branch.
+2. **Choose where the run happens**, with AskUserQuestion:
+   - **New worktree** (recommended, and the only choice when the current checkout has uncommitted changes): `git worktree add .worktrees/ralph-<slug> -b <branchName> <default branch>`. Your own checkout isn't touched. Say that `.worktrees/` should be in `.gitignore` if it isn't.
+   - **Switch this checkout:** `git switch -c <branchName> <default branch>`. This needs a clean tree.
+3. **Write the files** in that checkout:
+   - `prd.json`;
+   - a fresh `progress.txt` (`# Ralph Progress Log`, `Started: <date>`, `---`);
+   - the source document's `<implementation>` block, set to `<status>in-progress</status>` with `<ralph-branch>` set to the branch.
 
-**The ralph.sh script handles this automatically** when you run it, but if you are manually updating prd.json between runs, archive first.
+   If the base branch still has a `prd.json` or `progress.txt` in its root from an older run, move them to `archive/<date>-<old branch name without ralph/>/` in the same commit.
+4. **Commit** them as `chore: prepare Ralph run for <slug>`, with the repo's normal git config. Never bypass signing or hooks. If the commit fails, stop and show the error.
+5. **Report:**
+   - the story count;
+   - which checks every story ends with;
+   - any could-haves left out;
+   - where the run happens, and the exact command to start it, e.g. `cd .worktrees/ralph-task-status && ralph --tool claude <story count>`.
 
----
+## When Ralph finishes
 
-## Checklist Before Saving
+When every story passes, Ralph:
 
-Before writing prd.json, verify:
+1. sets the source document's `<implementation>` to `complete`;
+2. marks a sibling `idea.md` as `shipped`;
+3. pushes the branch and opens a PR, unless `RALPH_SKIP_PR=1`.
 
-- [ ] **Previous run archived** (if prd.json exists with different branchName, archive it first)
-- [ ] Each story is completable in one iteration (small enough)
-- [ ] Stories are ordered by dependency (schema to backend to UI)
-- [ ] Every story ends with the project's own quality checks, named by their real commands
-- [ ] UI stories have "Verify in browser using available browser testing tools" as criterion
-- [ ] Acceptance criteria are verifiable (not vague)
-- [ ] No story depends on a later story
-- [ ] `sourceDoc` set (if converting from a CRD/PRD file, not a standalone description)
-- [ ] Source CRD/PRD's `<implementation>` block updated to `in-progress` with the branch name
+`bin/ralph.sh` then moves `prd.json` and `progress.txt` into `docs/features/<slug>/ralph/`, next to the document, and pushes that last commit. The run's record merges with the feature, and the project root stays clean. `/ic:board` reads the run from its `ralph/` branch while it's in progress.
 
----
+## Checklist before committing
 
-## Completion (What Happens When Ralph Finishes)
-
-When `bin/ralph.sh` sees every story pass, it doesn't just stop — see `RALPH.md`'s "Stop Condition": it updates `sourceDoc`'s `<implementation>` block to `complete`, marks a sibling `idea.md` as `shipped` if one exists, and (unless `RALPH_SKIP_PR=1` is set in the environment) pushes the branch and opens a PR with `gh`. `/ic:board` reads these same fields to show live progress across every CRD/PRD in the project — that's the payoff for setting `sourceDoc` correctly above.
+- [ ] Every story fits in one iteration
+- [ ] Stories are in dependency order; none depends on a later one
+- [ ] Every must-have and should-have criterion is in exactly one story's `sources` (or the user dropped it)
+- [ ] Every story ends with the project's real check commands; UI stories include browser verification
+- [ ] All criteria are checkable
+- [ ] `branchName` is `ralph/<slug>`, and `sourceDoc` is set when there's a document
+- [ ] The document's `<implementation>` is `in-progress` with the branch name, in the same commit as `prd.json`

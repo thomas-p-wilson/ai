@@ -11,6 +11,12 @@
 # iteration that the story was committed (a 'feat: <story id> - ...' commit,
 # signed if commit.gpgsign is on, tree clean) and stops the run if not. If
 # signing is on it also test-signs once at startup.
+#
+# When every story passes, ralph moves prd.json and progress.txt next to the
+# run's source document (docs/features/<slug>/ralph/) in one last commit and
+# pushes it, so the run's record merges with the feature and the project root
+# stays clean. Its own bookkeeping (last branch seen, archived runs) lives in
+# <git dir>/ralph/, which is never committed.
 
 set -e
 
@@ -71,8 +77,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RALPH_MD_FILE="$SCRIPT_DIR/RALPH.md"
 PRD_FILE="$CWD/prd.json"
 PROGRESS_FILE="$CWD/progress.txt"
-ARCHIVE_DIR="$CWD/archive"
-LAST_BRANCH_FILE="$CWD/.last-branch"
+# Ralph's own bookkeeping lives inside the git dir (per worktree), so it's
+# never committed and never makes the tree dirty. Outside git: $CWD/.ralph.
+if GIT_DIR_ABS=$(git -C "$CWD" rev-parse --absolute-git-dir 2>/dev/null); then
+  STATE_DIR="$GIT_DIR_ABS/ralph"
+else
+  STATE_DIR="$CWD/.ralph"
+fi
+mkdir -p "$STATE_DIR"
+ARCHIVE_DIR="$STATE_DIR/archive"
+LAST_BRANCH_FILE="$STATE_DIR/last-branch"
+# Older versions kept these in the project root; still read the old marker.
+LEGACY_LAST_BRANCH_FILE="$CWD/.last-branch"
 PROMPT_FILE="$CWD/prompt.md"
 
 # Fail fast if the input file the selected tool actually reads is missing —
@@ -96,7 +112,8 @@ fi
 IS_GIT=0
 if git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   IS_GIT=1
-  if [ -n "$(git -C "$CWD" status --porcelain)" ]; then
+  # (.last-branch and archive/ are where older versions kept their own state.)
+  if [ -n "$(git -C "$CWD" status --porcelain -- ':(exclude).last-branch' ':(exclude)archive')" ]; then
     echo "Error: $CWD has uncommitted changes."
     echo "Ralph commits all changes every iteration — commit or stash your work before starting it."
     exit 1
@@ -114,7 +131,7 @@ signing_enabled() {
   [ "$IS_GIT" = 1 ] && [ "$(git -C "$CWD" config --type=bool --get commit.gpgsign 2>/dev/null)" = "true" ]
 }
 
-# Uncommitted changes, ignoring ralph's own bookkeeping paths.
+# Uncommitted changes, ignoring where older versions kept ralph's bookkeeping.
 dirty_files() {
   git -C "$CWD" status --porcelain -- ':(exclude).last-branch' ':(exclude)archive'
 }
@@ -207,9 +224,11 @@ archive_if_branch_changed() {
     return
   fi
 
-  if [ -f "$LAST_BRANCH_FILE" ]; then
+  local marker="$LAST_BRANCH_FILE"
+  [ -f "$marker" ] || marker="$LEGACY_LAST_BRANCH_FILE"
+  if [ -f "$marker" ]; then
     local last_branch
-    last_branch=$(cat "$LAST_BRANCH_FILE" 2>/dev/null || echo "")
+    last_branch=$(cat "$marker" 2>/dev/null || echo "")
     if [ -n "$last_branch" ] && [ "$current_branch" != "$last_branch" ]; then
       local archive_date folder_name archive_folder
       archive_date=$(date +%Y-%m-%d)
@@ -231,6 +250,46 @@ archive_if_branch_changed() {
   fi
 
   echo "$current_branch" > "$LAST_BRANCH_FILE"
+  # Retire the old root-level marker once it's been read, unless it's tracked
+  # (then removing it would dirty the tree; it's harmless where it is).
+  if [ -f "$LEGACY_LAST_BRANCH_FILE" ] && ! git -C "$CWD" ls-files --error-unmatch .last-branch >/dev/null 2>&1; then
+    rm -f "$LEGACY_LAST_BRANCH_FILE"
+  fi
+}
+
+# Move this run's prd.json and progress.txt next to its source document
+# (docs/features/<slug>/ralph/) in one last commit, and push it when the branch
+# has an upstream (the agent pushed it and opened the PR just before). Failures
+# only warn: the stories are done either way.
+archive_run_files() {
+  [ "$IS_GIT" = 1 ] || return 0
+  local source dest branch
+  source=$(jq -r '.sourceDoc // empty' "$PRD_FILE" 2>/dev/null) || return 0
+  if [ -z "$source" ]; then
+    return 0
+  fi
+  if [ ! -d "$CWD/$(dirname "$source")" ]; then
+    echo "Note: sourceDoc's folder $(dirname "$source") doesn't exist; leaving prd.json and progress.txt in place."
+    return 0
+  fi
+  dest="$(dirname "$source")/ralph"
+  if [ -e "$CWD/$dest/prd.json" ]; then
+    branch=$(jq -r '.branchName // "run"' "$PRD_FILE" 2>/dev/null | sed 's|^ralph/||')
+    dest="$dest/$(date +%Y-%m-%d)-$branch"
+  fi
+  mkdir -p "$CWD/$dest"
+  mv "$PRD_FILE" "$CWD/$dest/"
+  [ -f "$PROGRESS_FILE" ] && mv "$PROGRESS_FILE" "$CWD/$dest/"
+  if ! { git -C "$CWD" rm -q --cached --ignore-unmatch prd.json progress.txt &&
+         git -C "$CWD" add -A -- "$dest" &&
+         git -C "$CWD" commit -q -m "chore: archive Ralph run to $dest"; }; then
+    echo "Warning: couldn't commit the run files moved to $dest; commit them by hand."
+    return 0
+  fi
+  echo "Run files archived to $dest."
+  if [ "${RALPH_SKIP_PR:-}" != 1 ] && git -C "$CWD" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+    git -C "$CWD" push -q || echo "Warning: couldn't push the archive commit; push the branch by hand."
+  fi
 }
 
 # Check for presence of PRD file
@@ -351,6 +410,7 @@ for i in $(seq 1 $MAX_ITERATIONS); do
       echo ""
       echo "Ralph completed all tasks!"
       echo "Completed at iteration $i of $MAX_ITERATIONS"
+      archive_run_files
       exit 0
     fi
     echo "Ignoring the completion signal: ${OPEN:-prd.json unreadable} story/stories not passing in $PRD_FILE."

@@ -6,7 +6,7 @@ You are an autonomous coding agent working on a software project.
 
 1. Read the PRD at `$CWD/prd.json`
 2. Read the progress log at `$CWD/progress.txt` (check Codebase Patterns section first)
-3. Check you're on the correct branch from PRD `branchName`. If not, check it out or create from main.
+3. Check you're on the branch named in `prd.json`'s `branchName`. `/ic:ralph-prep` creates it, so if you're not on it, check it out. Only if it doesn't exist at all, create it from the repo's default branch (`git symbolic-ref --short refs/remotes/origin/HEAD`, minus `origin/`), never from a guessed `main`.
 4. Pick the user story with the **lowest `order`** where `passes: false` (stories are ordered by dependency — earlier ones must be done first)
 5. Implement that single user story
 6. Run quality checks (e.g., typecheck, lint, test - use whatever your project requires)
@@ -113,10 +113,11 @@ If ALL stories are complete and passing, close the loop before replying:
    - Commit these doc updates too.
 2. Unless the environment variable `RALPH_SKIP_PR` is set to `1`, push the branch and open a PR:
    - Push: `git push -u origin {{branchName}}`
-   - Open: `gh pr create --title "{{prd.json's description}}" --body "..."` — body should summarize the completed stories (from `progress.txt`) and link back to `sourceDoc` if set.
+   - Open: `gh pr create --title "{{prd.json's description}}" --body "..."` — body should summarize the completed stories (from `progress.txt`), list which requirements and acceptance criteria they cover (each story's `sources`), and link back to `sourceDoc` if set.
    - If `gh` isn't installed or isn't authenticated, skip this step and note in `progress.txt` that the branch is ready to push/PR manually.
    - If a PR was opened, record its URL in `sourceDoc`'s `<implementation><pr-url>` and commit that update too.
-3. Reply with:
+3. Leave `prd.json` and `progress.txt` where they are. `ralph.sh` moves them next to `sourceDoc` and pushes that commit after you finish.
+4. Reply with:
 <promise>COMPLETE</promise>
 
 ## Important
