@@ -6,23 +6,31 @@
     "trello": "janedoe",
     "gitlab": "janedoe"
   },
-  "role": "developer",
   "sources": {
     "github": {
       "enabled": true,
-      "orgs": ["your-org"],
+      "orgs": [
+        "your-org"
+      ],
       "repos": []
     },
     "jira": {
       "enabled": true,
       "site": "your-org.atlassian.net",
-      "projects": ["BEAN"],
+      "projects": [
+        "BEAN"
+      ],
       "sprints": true
     },
     "trello": {
       "enabled": false,
-      "boards": ["5f1a2b3c4d5e6f7a8b9c0d1e"],
-      "doneLists": ["Done", "Shipped"]
+      "boards": [
+        "5f1a2b3c4d5e6f7a8b9c0d1e"
+      ],
+      "doneLists": [
+        "Done",
+        "Shipped"
+      ]
     },
     "linear": {
       "enabled": false,
@@ -30,19 +38,33 @@
     },
     "gitlab": {
       "enabled": false,
-      "groups": ["your-group"]
+      "groups": [
+        "your-group"
+      ]
     },
     "pagerduty": {
       "enabled": false
     }
   },
   "team": [
-    { "name": "Dana Ruiz", "github": "druiz", "jira": "dana@example.com" },
-    { "name": "Sam Lee", "github": "slee", "jira": "sam@example.com" }
+    {
+      "name": "Dana Ruiz",
+      "github": "druiz",
+      "jira": "dana@example.com"
+    },
+    {
+      "name": "Sam Lee",
+      "github": "slee",
+      "jira": "sam@example.com"
+    }
   ],
   "prefs": {
     "timezone": "America/Toronto",
-    "holidays": ["2026-12-25", "2026-12-26", "2027-01-01"],
+    "holidays": [
+      "2026-12-25",
+      "2026-12-26",
+      "2027-01-01"
+    ],
     "closedLookbackDays": 14
   }
 }
