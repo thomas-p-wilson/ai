@@ -36,13 +36,19 @@ Finding nothing is a fine result. Don't pad.
 
 ## Post
 
-Post exactly one comment:
+Post exactly one comment per lens and head. First check whether the PR already has a comment with your marker line, which happens when the workflow re-runs you:
+
+```bash
+gh api repos/<repo>/issues/<PR>/comments --paginate --jq '.[] | select(.body | contains("<marker line>")) | .id'
+```
+
+If it prints an ID, replace that comment's body instead of posting a new one: `gh api -X PATCH repos/<repo>/issues/comments/<id> -F body=@<file>`. Otherwise post it:
 
 ```bash
 gh pr comment <PR> --repo <repo> --body-file <file>
 ```
 
-Always pass `--repo`: `gh` fails with "not a git repository" outside a checkout, such as `/tmp`. Set `posted: true` only after `gh pr comment` exits 0. If it fails, return `posted: false`. The workflow doesn't take your word for it: it lists the PR's comments and treats the lens as missing unless one contains the marker line.
+Always pass `--repo`: `gh` fails with "not a git repository" outside a checkout, such as `/tmp`. Set `posted: true` only after `gh pr comment` (or the edit) exits 0. If it fails, return `posted: false`. The workflow doesn't take your word for it: it lists the PR's comments and treats the lens as missing unless one contains the marker line.
 
 The body starts with the marker line the prompt gives, exactly (`<!-- pipeline-review:<lens> @<head sha> -->`), then a `### <Lens> review` heading, then either "No findings." or a numbered list. Each item starts with its ID (`<LENS>-1`, `<LENS>-2`, …, with the lens in upper case) and its severity in bold, then `path:line`, the problem, and the failure scenario.
 

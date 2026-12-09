@@ -282,7 +282,8 @@ How rules combine and match:
 
 - `method` is `squash`, `merge` or `rebase`.
 - With `enabled: false`, a PR that passes every check gets `readyLabel` and a comment instead of being merged. This is a safer way to start on a new repo.
-- PRs that need a human always get `humanLabel`.
+- PRs that need a human always get `humanLabel` and one `<!-- pipeline-verdict -->` comment listing why, whichever stage stopped them: the implementer or fix agent stopping, CI not finishing, the verdict, or a failed merge (a conflict, branch protection asking for an approval).
+- The merge is pinned to the commit the verdict judged (`gh pr merge --match-head-commit`). If anything but GitHub's own update from the default branch lands after the verdict, the PR goes to a human instead.
 - The defaults are the values shown above.
 
 ### `concurrency`
@@ -309,6 +310,14 @@ The other agents only read code and talk to GitHub, so they run without this cap
 Tickets start in the order given, except that a ticket `/ic:factory` chains after others (because one blocks it, or they touch the same files) waits until those have merged. A waiting ticket holds no slot. When a slot frees up, cleanup goes first, then fixes to open PRs, then a new ticket. That way PRs already in flight are finished before more are started.
 
 The right value depends on the machine more than the repo. `/ic:factory --local-checks N` overrides it for one run.
+
+### `ci`
+
+```json
+"ci": { "timeoutMinutes": 60 }
+```
+
+How long any CI wait may last (the CI wait after each fix, the verdict's, and the one before merging). Checks still pending after that count as not green. A head with no checks at all after 5 minutes also counts as not green, so a repo without CI never merges automatically. Neither is sent back to the fix agent: a code change won't help, so the PR goes to a human. The default is 60 minutes, and it can be 5 to 1440.
 
 ### `models`
 

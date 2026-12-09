@@ -78,7 +78,8 @@ The prompt lists the checks that failed on the PR's head, with the decisive log 
 Stop instead of guessing when the issue is ambiguous in a way that changes the design, setup fails, you need access or credentials you don't have, or CI fails for reasons outside the PR. Before you stop:
 
 - Comment on the issue: where you got to, what's blocking, and what decision is needed.
-- If a PR exists, add the label the prompt names for human review (`gh pr edit <PR> --add-label <label>`). If not, do the board's `ready` action and unassign yourself (`gh issue edit <N> --remove-assignee @me`), so the ticket shows as free again.
+- If a PR exists, don't label it or comment on it: put why you stopped in your summary, as a sentence a human can act on. The workflow labels the PR and posts that reason for a human.
+- If no PR exists, do the board's `ready` action and unassign yourself (`gh issue edit <N> --remove-assignee @me`), so the ticket shows as free again. Leave the worktree in place, and say in `worktree` whether it exists.
 
 ## Never
 

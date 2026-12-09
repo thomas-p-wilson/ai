@@ -129,7 +129,7 @@ const DEFAULT_ESCALATION_RULES = [
   { name: 'migrations', paths: ['**/migrations/**', '**/migrate/**'] },
 ]
 
-const KNOWN_SECTIONS = ['$schema', 'commands', 'conventions', 'worktrees', 'hooks', 'board', 'eligibility', 'review', 'escalation', 'merge', 'models', 'concurrency']
+const KNOWN_SECTIONS = ['$schema', 'commands', 'conventions', 'worktrees', 'hooks', 'board', 'eligibility', 'review', 'escalation', 'merge', 'models', 'concurrency', 'ci']
 const MODEL_STAGES = ['default', 'implement', 'review', 'fix', 'verdict', 'merge']
 
 /** Applies defaults to the repo's .claude/tickets.json and rejects anything malformed. */
@@ -283,8 +283,15 @@ function resolveConfig(raw) {
     errors.push(`concurrency.localChecks (or --local-checks) must be a whole number from 1 to 16, not ${JSON.stringify(localChecks)}`)
   }
 
+  // How long any CI wait may last before the pending checks count as failed.
+  const ciCfg = obj(root.ci, 'ci')
+  const ci = { timeoutMinutes: ciCfg.timeoutMinutes ?? 60 }
+  if (!Number.isInteger(ci.timeoutMinutes) || ci.timeoutMinutes < 5 || ci.timeoutMinutes > 1440) {
+    errors.push(`ci.timeoutMinutes must be a whole number from 5 to 1440, not ${JSON.stringify(ci.timeoutMinutes)}`)
+  }
+
   if (errors.length > 0) throw new Error(`.claude/tickets.json is invalid:\n- ${errors.join('\n- ')}`)
-  return { commands, conventions, worktrees, hooks, board, lenses, escalation, merge, models, localChecks }
+  return { commands, conventions, worktrees, hooks, board, lenses, escalation, merge, models, localChecks, ci }
 }
 
 const CFG = resolveConfig(args?.config)
@@ -436,9 +443,10 @@ const IMPLEMENT_SCHEMA = {
     outcome: { type: 'string', enum: ['pr_opened', 'stopped'], description: 'pr_opened also covers a picked-up PR in resume mode' },
     pr: { type: ['integer', 'null'], description: 'PR number, when one was opened' },
     branch: { type: ['string', 'null'] },
+    worktree: { type: 'boolean', description: "The ticket's worktree exists when you return" },
     summary: { type: 'string', description: 'What was done, or where and why it stopped' },
   },
-  required: ['outcome', 'pr', 'branch', 'summary'],
+  required: ['outcome', 'pr', 'branch', 'worktree', 'summary'],
 }
 
 const REVIEW_SCHEMA = {
@@ -496,6 +504,10 @@ const CI_SCHEMA = {
   type: 'object',
   properties: {
     green: { type: 'boolean', description: 'Every check on the current head passed (skipped counts as passed)' },
+    stuck: {
+      type: 'boolean',
+      description: 'True when no check ever appeared on the current head, or checks were still pending at the time limit. Not true for a check that failed.',
+    },
     failures: {
       type: 'array',
       items: {
@@ -547,6 +559,7 @@ const VERDICT_SCHEMA = {
   type: 'object',
   properties: {
     decision: { type: 'string', enum: ['merge', 'block'] },
+    head: { type: 'string', description: "The PR head commit SHA you judged (40 hex characters), read before you started and confirmed unchanged at the end" },
     ciGreen: { type: 'boolean' },
     unresolvedBlocking: { type: 'array', items: { type: 'string' }, description: 'IDs and one-line summaries' },
     unresolvedShouldFix: { type: 'array', items: { type: 'string' } },
@@ -565,14 +578,24 @@ const VERDICT_SCHEMA = {
     },
     rateLimited: RATE_LIMITED,
   },
-  required: ['decision', 'ciGreen', 'unresolvedBlocking', 'unresolvedShouldFix', 'acceptanceCriteria', 'reasons'],
+  required: ['decision', 'head', 'ciGreen', 'unresolvedBlocking', 'unresolvedShouldFix', 'acceptanceCriteria', 'reasons'],
+}
+
+const ESCALATE_SCHEMA = {
+  type: 'object',
+  properties: {
+    labelled: { type: 'boolean', description: 'The label is on the PR' },
+    commented: { type: 'boolean', description: 'The comment was posted' },
+    rateLimited: RATE_LIMITED,
+  },
+  required: ['labelled', 'commented'],
 }
 
 const FINISH_SCHEMA = {
   type: 'object',
   properties: {
     outcome: { type: 'string', enum: ['merged', 'ready', 'needs-human'] },
-    summary: { type: 'string' },
+    summary: { type: 'string', description: 'What happened; for needs-human, why it could not merge, as a sentence a human can act on' },
     rateLimited: {
       type: 'boolean',
       description:
@@ -594,7 +617,11 @@ const RATE_LIMIT_NOTE =
 
 const CI_WAIT =
   `gh pr checks <PR> --repo ${REPO} --watch --interval 30 (Bash timeout 600000; repeat while pending). Run it in the foreground: ` +
-  'never with run_in_background, and never wait on it with a sleep/pgrep loop (pgrep -f matches the loop\'s own shell, so the loop never ends).'
+  'never with run_in_background, and never wait on it with a sleep/pgrep loop (pgrep -f matches the loop\'s own shell, so the loop never ends). ' +
+  `Limits: note the time first (date +%s). If gh reports no checks on the current head, check again every 30 seconds; after 5 minutes ` +
+  `with none, stop: no checks counts as not green ("no CI checks ran on the current head"), never as passed. If checks are still pending ` +
+  `${CFG.ci.timeoutMinutes} minutes after you started, stop waiting: each pending check counts as not green ("still pending after ` +
+  `${CFG.ci.timeoutMinutes} minutes").`
 
 const RATE_LIMIT_ATTEMPTS = 3
 
@@ -611,6 +638,9 @@ async function withRetry(prompt, opts) {
 
 /** Stops this ticket's pipeline; later stages are skipped. `extra` carries report-only fields such as waitedFor. */
 const stop = (ticket, pr, outcome, summary, reasons = [], extra = {}) => ({ done: true, ticket, pr, outcome, summary, reasons, ...extra })
+
+const SHA = /^[0-9a-f]{40}$/
+const marker = (lens, sha) => `<!-- pipeline-review:${lens} @${sha} -->`
 
 // Merges run one at a time so each PR is updated onto a default branch that includes the previous merge.
 let mergeQueue = Promise.resolve()
@@ -661,6 +691,7 @@ function gate(verdict, escalations) {
   const reasons = verdict.decision === 'merge' ? [] : [...verdict.reasons]
   if (verdict.rateLimited) reasons.push('The verdict agent was rate limited and could not finish its checks.')
   if (verdict.decision === 'block' && reasons.length === 0) reasons.push('The verdict agent decided block without a reason.')
+  if (!SHA.test(verdict.head ?? '')) reasons.push('The verdict agent did not report which commit it judged, so the merge could not be pinned to it.')
   if (!verdict.ciGreen) reasons.push('CI is not green.')
   for (const e of escalations) reasons.push(`Escalation (${e.rule}): ${e.reason}`)
   for (const f of verdict.unresolvedBlocking) reasons.push(`Unresolved blocking finding: ${f}`)
@@ -726,8 +757,6 @@ const finished = {}
 const settle = {}
 for (const n of tickets) finished[n] = new Promise(resolve => (settle[n] = resolve))
 
-const SHA = /^[0-9a-f]{40}$/
-const marker = (lens, sha) => `<!-- pipeline-review:${lens} @${sha} -->`
 
 // 1. Implement, or pick up the PR a previous run (or a human) left
 async function implement(n) {
@@ -751,11 +780,11 @@ async function implement(n) {
       resumePr
         ? `Resume mode. Issue #${n}, PR #${resumePr}. Pick up the existing PR, following your instructions. ` +
             `Remove these labels from the PR if it has them: ${code(CFG.merge.humanLabel)}, ${code(CFG.merge.readyLabel)}.\n\n` +
-            `${projectSection(n, { withSetup: true })}\n\n${boardSection(n, ['review', 'show'])}`
+            `${projectSection(n, { withSetup: true })}\n\n${boardSection(n, ['review', 'show'])}\n\nIf you stop, say why in your summary, as a sentence a human can act on: the workflow labels the PR and posts your reason for a human.`
         : `Implement mode. Issue #${n}. Implement the issue and open a PR, following your instructions.\n\n` +
             `${projectSection(n, { withSetup: true })}\n\n${escalationSummary()}\n\n` +
             `${boardSection(n, ['start', 'review', 'ready', 'add', 'show'])}\n\n` +
-            `When you stop, label an existing PR ${code(CFG.merge.humanLabel)}.`,
+            `If you stop, say why in your summary, as a sentence a human can act on: the workflow labels the PR and posts your reason for a human.`,
       {
         agentType: `${NS}ticket-implementer`,
         ...modelFor('implement'),
@@ -765,8 +794,14 @@ async function implement(n) {
       },
     ),
   )
-  if (!impl) return stop(n, resumePr ?? null, 'stopped', `The ${resumePr ? 'resume' : 'implementer'} agent failed before reporting.`)
-  if (impl.outcome !== 'pr_opened' || !impl.pr) return stop(n, impl.pr, impl.pr ? 'needs-human' : 'stopped', impl.summary)
+  if (!impl) {
+    return stop(n, resumePr ?? null, 'stopped', `The ${resumePr ? 'resume' : 'implementer'} agent failed before reporting; its worktree may exist.`, [], {
+      worktree: true,
+    })
+  }
+  if (impl.outcome !== 'pr_opened' || !impl.pr) {
+    return stop(n, impl.pr, impl.pr ? 'needs-human' : 'stopped', impl.summary, [], { worktree: impl.worktree ?? impl.pr != null })
+  }
   log(resumePr ? `#${n}: picked up PR #${impl.pr}` : `#${n}: PR #${impl.pr} opened`)
   return { ticket: n, pr: impl.pr, implementation: impl.summary, resumed: !!resumePr }
 }
@@ -786,40 +821,54 @@ async function review(state) {
   if (head.state !== 'open') return stop(ticket, pr, 'stopped', `PR #${pr} is ${head.state || 'not open'}; nothing to review.`)
   const sha = head.sha
 
-  const reviews = await parallel(
-    CFG.lenses.map(lens => () =>
-      withRetry(
-        `Lens: ${lens.key}. ${lens.focus}\n\nReview PR #${pr}, which closes issue #${ticket}, at head ${sha}. ` +
-          `Your comment's marker line is exactly ${code(marker(lens.key, sha))}. ` +
-          `Post your comment, then return your findings.\n\n${projectSection(ticket, { readOnly: true })}`,
-        { agentType: `${NS}pr-reviewer`, ...modelFor('review'), phase: 'Review', label: `${lens.key} #${ticket}`, schema: REVIEW_SCHEMA },
-      ),
-    ),
-  )
+  const reviewLens = lens =>
+    withRetry(
+      `Lens: ${lens.key}. ${lens.focus}\n\nReview PR #${pr}, which closes issue #${ticket}, at head ${sha}. ` +
+        `Your comment's marker line is exactly ${code(marker(lens.key, sha))}. ` +
+        `Post your comment, then return your findings.\n\n${projectSection(ticket, { readOnly: true })}`,
+      { agentType: `${NS}pr-reviewer`, ...modelFor('review'), phase: 'Review', label: `${lens.key} #${ticket}`, schema: REVIEW_SCHEMA },
+    )
   // Never trust a reviewer's `posted` flag: confirm each lens's marker comment for this head is on the PR.
   // Markers from earlier runs carry an older head, so they don't count.
-  const claimed = CFG.lenses.filter((_, i) => reviews[i]?.posted).map(l => l.key)
-  const check = await withRetry(
-    `Run exactly this and nothing else:\n` +
-      `gh api repos/${REPO}/issues/${pr}/comments --paginate --jq '.[].body | capture("<!-- pipeline-review:(?<k>[a-z0-9-]+) @(?<s>[0-9a-f]{40}) -->"; "g") | .k + "@" + .s'\n` +
-      `Return every line it printed, verbatim, in markers (none is a valid answer when it exits 0). ` +
-      `If it exits non-zero, set checked to false; never guess.`,
-    { ...modelFor('review'), effort: 'low', phase: 'Review', label: `verify comments #${ticket}`, schema: MARKERS_SCHEMA },
-  )
+  const listMarkers = () =>
+    withRetry(
+      `Run exactly this and nothing else:\n` +
+        `gh api repos/${REPO}/issues/${pr}/comments --paginate --jq '.[].body | capture("<!-- pipeline-review:(?<k>[a-z0-9-]+) @(?<s>[0-9a-f]{40}) -->"; "g") | .k + "@" + .s'\n` +
+        `Return every line it printed, verbatim, in markers (none is a valid answer when it exits 0). ` +
+        `If it exits non-zero, set checked to false; never guess.`,
+      { ...modelFor('review'), effort: 'low', phase: 'Review', label: `verify comments #${ticket}`, schema: MARKERS_SCHEMA },
+    )
   const allKeys = CFG.lenses.map(l => l.key)
-  const valid = !!check && check.checked !== false && !check.rateLimited && Array.isArray(check.markers)
-  const found = valid
-    ? check.markers
-        .map(m => /^([a-z0-9-]+)@([0-9a-f]{40})$/.exec(m.trim()))
-        .filter(m => m && m[2] === sha)
-        .map(m => m[1])
-    : []
-  const missing = allKeys.filter(k => !claimed.includes(k) || !found.includes(k))
-  if (!valid) log(`#${ticket}: could not list the PR's comments, so every lens counts as unposted`)
-  else if (claimed.some(k => missing.includes(k))) {
-    log(`#${ticket}: reviewers claimed posted but no marker comment for ${sha.slice(0, 7)} found for: ${claimed.filter(k => missing.includes(k)).join(', ')}`)
+  const byLens = {}
+  let toRun = allKeys
+  let missing = allKeys
+  // A lens that didn't post gets one more run; a reviewer that already posted for this head edits its comment instead.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const out = await parallel(toRun.map(k => () => reviewLens(CFG.lenses.find(l => l.key === k))))
+    toRun.forEach((k, i) => {
+      if (out[i]) byLens[k] = out[i]
+    })
+    const check = await listMarkers()
+    const valid = !!check && check.checked !== false && !check.rateLimited && Array.isArray(check.markers)
+    const found = valid
+      ? check.markers
+          .map(m => /^([a-z0-9-]+)@([0-9a-f]{40})$/.exec(m.trim()))
+          .filter(m => m && m[2] === sha)
+          .map(m => m[1])
+      : []
+    missing = allKeys.filter(k => !byLens[k]?.posted || !found.includes(k))
+    if (!valid) {
+      // Re-running reviewers wouldn't help when the comments can't be listed.
+      log(`#${ticket}: could not list the PR's comments, so every lens counts as unposted`)
+      break
+    }
+    const falseClaims = missing.filter(k => byLens[k]?.posted)
+    if (falseClaims.length) log(`#${ticket}: reviewers claimed posted but no marker comment for ${sha.slice(0, 7)} found for: ${falseClaims.join(', ')}`)
+    if (missing.length === 0 || attempt === 2) break
+    log(`#${ticket}: no review for ${sha.slice(0, 7)} from ${missing.join(', ')}; running ${missing.length === 1 ? 'it' : 'them'} again`)
+    toRun = missing
   }
-  const findings = reviews.filter(Boolean).flatMap(r => r.findings)
+  const findings = allKeys.filter(k => byLens[k]).flatMap(k => byLens[k].findings)
   const count = s => findings.filter(f => f.severity === s).length
   log(`#${ticket}: ${count('blocking')} blocking, ${count('should-fix')} should-fix, ${count('nit')} nit`)
   return { ...state, findings, missingLenses: missing, reviewedHead: sha }
@@ -830,7 +879,7 @@ async function fix(state) {
   const { ticket, pr, reviewedHead } = state
   const tail =
     `\n\n${projectSection(ticket)}\n\n${boardSection(ticket, ['add'])}\n\n` +
-    `Push your fixes and return; don't wait for CI, the workflow does. When you stop, label the PR ${code(CFG.merge.humanLabel)}.`
+    `Push your fixes and return; don't wait for CI, the workflow does. If you stop, say why in your summary, as a sentence a human can act on: the workflow labels the PR and posts your reason for a human.`
   const opts = { agentType: `${NS}ticket-implementer`, ...modelFor('fix'), phase: 'Fix' }
   const summaries = []
   // With no findings and every lens posted, there's nothing to answer: go straight to CI.
@@ -854,12 +903,20 @@ async function fix(state) {
       `Wait for CI on PR #${pr} in ${REPO}'s current head and report the result. Change nothing.\n` +
         `1. ${CI_WAIT.replace('<PR>', pr)}\n` +
         `2. If every check passed (skipped counts as passed), return green true and no failures.\n` +
-        `3. Otherwise return green false and, for each failing check, its name and a short summary of why it failed: ` +
+        `3. If no check appeared, or checks were still pending at the time limit, return green false and stuck true, with each ` +
+        `pending check (or "no checks") as a failure.\n` +
+        `4. Otherwise return green false and, for each failing check, its name and a short summary of why it failed: ` +
         `read gh run view <run-id> --repo ${REPO} --log-failed and quote the decisive lines (error, failing test, file:line).`,
       { ...modelFor('fix'), effort: 'low', phase: 'Fix', label: `ci #${ticket}${round > 1 ? ` (${round})` : ''}`, schema: CI_SCHEMA },
     )
     // If CI couldn't be read, carry on: the verdict checks CI itself and blocks unless it is green.
     if (!ci || ci.rateLimited || ci.green) return { ...state, fix: summaries.join(' ') }
+    if (ci.stuck) {
+      // No checks, or checks that never finish: a code fix won't help.
+      const why = ci.failures.map(f => `${f.name}: ${f.summary}`).join('; ') || 'no checks finished'
+      log(`#${ticket}: CI never finished (${why})`)
+      return { ...state, fix: summaries.join(' '), ciFailed: [`CI did not finish on the PR's head: ${why}`] }
+    }
     const failing = ci.failures.map(f => `- ${f.name}: ${f.summary}`).join('\n') || '- (no failure details were reported)'
     log(`#${ticket}: CI failed (${ci.failures.map(f => f.name).join(', ') || 'unknown'}), round ${round}/${CI_ATTEMPTS}`)
     if (round === CI_ATTEMPTS) {
@@ -893,6 +950,7 @@ async function verdict(state) {
           `The pipeline reviews covered head ${reviewedHead}: their marker lines end ${code(`@${reviewedHead} -->`)}, and ` +
           `pipeline review comments with any other head are from earlier rounds. Commits after ${reviewedHead} were never ` +
           `reviewed: review that diff yourself, as described under "Commits after the review".${missingNote}\n\n` +
+          `Waiting for CI: ${CI_WAIT.replace('<PR>', pr)}\n\n` +
           `${projectSection(ticket, { readOnly: true })}`,
         { agentType: `${NS}pr-verdict`, ...modelFor('verdict'), phase: 'Verdict', label: `verdict #${ticket}`, schema: VERDICT_SCHEMA },
       ),
@@ -911,7 +969,7 @@ async function verdict(state) {
   if (decision.rateLimited) log(`#${ticket}: verdict still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts`)
   const { merge, reasons } = gate(decision, escalations)
   if (state.missingLenses.length > 0) reasons.push(`Review lenses that never posted: ${state.missingLenses.join(', ')}`)
-  return { ...state, merge: merge && state.missingLenses.length === 0, reasons, verdict: decision }
+  return { ...state, merge: merge && state.missingLenses.length === 0, reasons, verdict: decision, judgedHead: decision.head }
 }
 
 // 5. Merge (serialised), mark ready, or escalate
@@ -919,18 +977,8 @@ async function finish(state) {
   const { ticket, pr } = state
   const ghRepo = `--repo ${REPO}`
 
-  if (!state.merge) {
-    const done = await agent(
-      `PR #${pr} (issue #${ticket}) in ${REPO} must not merge without a human. Do exactly this, nothing else:\n` +
-        `1. gh pr edit ${pr} ${ghRepo} --add-label ${CFG.merge.humanLabel}\n` +
-        `2. Post one PR comment starting with "<!-- pipeline-verdict -->", a "### Needs human review" heading, ` +
-        `and these reasons as a bulleted list, then one line on what decision is needed:\n` +
-        state.reasons.map(r => `- ${r}`).join('\n') +
-        `\nDo not change code, merge, or move the board card. Return outcome "needs-human".`,
-      { ...modelFor('merge'), phase: 'Merge', label: `escalate #${ticket}`, schema: FINISH_SCHEMA },
-    )
-    return stop(ticket, pr, 'needs-human', done?.summary ?? 'Escalated; labelling may have failed.', state.reasons)
-  }
+  // The workflow's own escalation step (in runTicket) labels the PR and posts the reasons.
+  if (!state.merge) return stop(ticket, pr, 'needs-human', 'The verdict found reasons a human must decide.', state.reasons)
 
   if (!CFG.merge.enabled) {
     const done = await agent(
@@ -944,14 +992,20 @@ async function finish(state) {
     return stop(ticket, pr, 'ready', done?.summary ?? 'Marked ready; labelling may have failed.')
   }
 
-  const label = `add the ${CFG.merge.humanLabel} label to the PR`
+  const judged = state.judgedHead
+  const needsHuman = `return outcome "needs-human" with the reason in summary (don't label or comment: the workflow does)`
   const steps = [
-    `Update the branch if it is behind ${BASE}: gh api -X PUT repos/${REPO}/pulls/${pr}/update-branch ` +
+    `Check the head: gh api repos/${REPO}/pulls/${pr} --jq .head.sha. The verdict approved ${judged}. If the head is anything ` +
+      `else, ${needsHuman}: new commits arrived after the verdict (say the new head).`,
+    `Update the branch if it is behind ${BASE}: gh api -X PUT repos/${REPO}/pulls/${pr}/update-branch -f expected_head_sha=${judged} ` +
       `(HTTP 202 means accepted; it can take a few seconds to show up in gh pr view ${pr} ${ghRepo} --json headRefOid). ` +
-      `If it fails with HTTP 422 (merge conflict), ${label}, comment that the branch conflicts with ${BASE}, and return outcome ` +
-      `"needs-human". Any other failure that is not a rate limit: label and comment the same way. If the branch is not behind, skip the update.`,
-    `Wait for CI on the current head: ${CI_WAIT.replace('<PR>', pr)} If any check fails, ${label}, comment with the failing check, and return "needs-human".`,
-    `gh pr merge ${pr} ${ghRepo} --${CFG.merge.method}${CFG.merge.deleteBranch ? ' --delete-branch' : ''}. Never use --admin or --auto.`,
+      `If it fails with HTTP 422 (a merge conflict, or the head moved), or any other failure that is not a rate limit, ${needsHuman}. ` +
+      `After an update, confirm GitHub made the new head: gh api repos/${REPO}/commits/<new head> --jq '[.parents[].sha]' must ` +
+      `include ${judged}; if it doesn't, ${needsHuman}. If the branch is not behind, skip this step.`,
+    `Wait for CI on the current head: ${CI_WAIT.replace('<PR>', pr)} If any check fails or isn't green, ${needsHuman}, naming the check.`,
+    `gh pr merge ${pr} ${ghRepo} --${CFG.merge.method} --match-head-commit <the current head>${CFG.merge.deleteBranch ? ' --delete-branch' : ''}. ` +
+      `The current head is ${judged}, or the update commit you confirmed in step 2. Never use --admin or --auto. If the merge fails ` +
+      `for any reason that is not a rate limit (branch protection needs an approval, the head moved, anything else), ${needsHuman}, quoting gh's error.`,
     `gh issue view ${ticket} ${ghRepo} --json state: if it is still open, close it with a comment linking PR #${pr}.`,
   ]
   const b = CFG.board
@@ -967,18 +1021,39 @@ async function finish(state) {
         (b.type === 'github-project' ? `\n\n${boardSection(ticket, ['done', 'show'])}` : ''),
       { ...modelFor('merge'), phase: 'Merge', label: `merge #${ticket}`, schema: FINISH_SCHEMA },
     )
-    if (!done) return stop(ticket, pr, 'needs-human', 'The merge agent failed before reporting; check the PR state.')
+    if (!done) return stop(ticket, pr, 'needs-human', 'The merge agent failed before reporting; check whether the PR merged.')
     if (done.rateLimited && done.outcome !== 'merged') {
       return stop(ticket, pr, 'needs-human', `Still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts; the PR was not merged. Re-run the merge later. ${done.summary}`)
     }
     log(`#${ticket}: ${done.outcome}`)
-    return stop(ticket, pr, done.outcome, done.summary)
+    return stop(ticket, pr, done.outcome, done.summary, done.outcome === 'needs-human' ? [done.summary] : [])
   })
   if (result.outcome !== 'merged') return result
   // Tickets waiting on this one can start now; cleanup runs outside the merge queue, so the next merge doesn't wait for it.
   settle[ticket]('merged')
   const clean = await cleanup(ticket, pr)
   return { ...result, summary: `${result.summary} ${clean}`, worktreeKept: !/^Worktree removed\./.test(clean) }
+}
+
+/**
+ * Every needs-human outcome with a PR ends here, whichever stage stopped: label the PR and post the reasons in one
+ * <!-- pipeline-verdict --> comment, which /ic:standup quotes as the decisions the user owes.
+ */
+async function escalate(state) {
+  const { ticket, pr } = state
+  const reasons = state.reasons?.length ? state.reasons : [state.summary]
+  const done = await withRetry(
+    `PR #${pr} (issue #${ticket}) in ${REPO} must not merge without a human. Do exactly this, nothing else:\n` +
+      `1. gh pr edit ${pr} --repo ${REPO} --add-label ${CFG.merge.humanLabel}\n` +
+      `2. Post one PR comment (gh pr comment ${pr} --repo ${REPO} --body-file <file>) starting with "<!-- pipeline-verdict -->", ` +
+      `a "### Needs human review" heading, and these reasons as a bulleted list, then one line on what decision is needed:\n` +
+      reasons.map(r => `- ${r}`).join('\n') +
+      `\nDo not change code, merge, or move the board card.`,
+    { ...modelFor('merge'), effort: 'low', phase: 'Merge', label: `escalate #${ticket}`, schema: ESCALATE_SCHEMA },
+  )
+  const ok = done && done.labelled && done.commented
+  if (!ok) log(`#${ticket}: labelling or commenting PR #${pr} for a human may have failed`)
+  return { ...state, reasons, summary: ok ? state.summary : `${state.summary} Labelling or commenting PR #${pr} may have failed; check it.` }
 }
 
 const STAGES = [review, fix, verdict, finish]
@@ -992,6 +1067,7 @@ async function runTicket(n) {
       if (state.done) break
       state = await stage(state)
     }
+    if (state.outcome === 'needs-human' && state.pr) state = await escalate(state)
     return state
   } finally {
     // A promise settles once, so this is a no-op for a ticket that already settled as merged.
@@ -1012,7 +1088,7 @@ return {
           reasons: r.reasons ?? [],
           resumed: !!RESUME[r.ticket],
           waitedFor: r.waitedFor ?? [],
-          worktreeKept: r.outcome === 'merged' ? !!r.worktreeKept : r.pr != null,
+          worktreeKept: r.outcome === 'merged' ? !!r.worktreeKept : (r.worktree ?? r.pr != null),
         }
       : { ...stop(tickets[i], RESUME[tickets[i]] ?? null, 'stopped', 'The pipeline crashed for this ticket.'), resumed: !!RESUME[tickets[i]], waitedFor: [], worktreeKept: true },
   ),

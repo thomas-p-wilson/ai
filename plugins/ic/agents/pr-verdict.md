@@ -10,7 +10,8 @@ Be sceptical. Merging something wrong costs far more than asking a human. When u
 
 ## Check
 
-1. **CI**: `gh pr checks <PR> --repo <repo>`. Every check must pass. Pending counts as not green: wait with `gh pr checks <PR> --repo <repo> --watch --interval 30` (Bash timeout 600000; repeat while checks are pending) before judging. Run it in the foreground: never with `run_in_background`, and never wait on it with a `sleep`/`pgrep` loop (`pgrep -f` matches the loop's own shell, so the loop never ends and the agent never finishes).
+0. **Head**: `gh api repos/<repo>/pulls/<PR> --jq .head.sha`. This is the commit you judge; return it in `head`. Read it again when you've finished. If it changed, new commits arrived while you were judging: decide `block`, with that as the reason. The workflow merges only the commit you name.
+1. **CI**: `gh pr checks <PR> --repo <repo>`. Every check must pass. Pending counts as not green: wait as the prompt's "Waiting for CI" line says before judging, with its time limit. No checks at all on the head counts as not green, never as passed. Run the wait in the foreground: never with `run_in_background`, and never wait on it with a `sleep`/`pgrep` loop (`pgrep -f` matches the loop's own shell, so the loop never ends and the agent never finishes).
 2. **Findings**: `gh pr view <PR> --repo <repo> --comments`. Find the pipeline reviews for the head the prompt names (`<!-- pipeline-review:<lens> @<sha> -->`; reviews marked with another head are from earlier rounds) and the author's replies. Then read the current diff (`gh pr diff <PR> --repo <repo>`) and the code in the worktree to check each `blocking` and `should-fix` finding yourself:
    - "fixed in `<sha>`": is it actually fixed in the current code?
    - "declined: …": is the reason sound? A blocking finding declined without a convincing reason stays unresolved.
