@@ -46,7 +46,7 @@ $(diff <(echo "$listed") <(echo "$found") | sed 's/^/      /')"
   fi
   echo "done"
 }
-workflow() { step "factory-workflow"; node --test tests/factory-workflow/*.test.mjs 2>&1 | grep -E '^(ℹ (tests|pass|fail)|✖)' ; [ "${PIPESTATUS[0]}" = 0 ] || fail "factory-workflow tests"; }
+workflow() { step "factory-workflow"; node --test --test-reporter=spec tests/factory-workflow/*.test.mjs 2>&1 | grep -E '^([ℹ#] (tests|pass|fail)|✖)' ; [ "${PIPESTATUS[0]}" = 0 ] || fail "factory-workflow tests"; }
 ralph() { step "ralph.sh"; tests/ralph/run.sh || fail "ralph.sh tests"; }
 install() { step "install.sh"; tests/install/run.sh || fail "install.sh tests"; }
 
