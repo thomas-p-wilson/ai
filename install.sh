@@ -127,4 +127,4 @@ check claude "Claude Code itself - install from https://docs.claude.com/en/docs/
 check jq "required by bin/ralph.sh - install via your package manager (e.g. apt install jq, brew install jq)"
 check gh "optional - lets Ralph push branches and open PRs automatically on completion"
 
-log "Done. Start a new Claude Code session (or run /reload-plugins) to load the plugin; its skills are /$PLUGIN:<name>, e.g. /$PLUGIN:standup. Run 'ralph --tool claude 10' from a project directory to start the agent loop."
+log "Done. Start a new Claude Code session (or run /reload-plugins) to load the plugin; its skills are /$PLUGIN:<name>, e.g. /$PLUGIN:standup. After /ic:ralph-prep, run 'ralph' on the run's branch to start the agent loop ('ralph --help' for options)."

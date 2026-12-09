@@ -1,198 +1,307 @@
 #!/bin/bash
-# Ralph Wiggum - Long-running AI agent loop
-# Usage: ./ralph.sh [--tool amp|claude] [--max-iterations N]
+# Ralph - long-running AI agent loop. Run `ralph.sh --help` for usage.
 #
-# On completion (all stories passing), RALPH.md has the agent push the branch
-# and open a PR via `gh`. Set RALPH_SKIP_PR=1 in the environment to opt out —
-# it'll still update the source CRD/PRD's <implementation> status, just skip
-# the push/PR step.
+# Each iteration starts a fresh agent with RALPH.md as its prompt. The agent
+# picks the next open story in prd.json and either finishes it in one commit,
+# or records a failed attempt (or a blocker) without touching the code. Nothing
+# the agent says is trusted: after every iteration this script checks the
+# commits, the branch, the working tree and prd.json itself, and stops the run
+# when something is off.
 #
-# Commits are enforced, not trusted: in a git repo, ralph checks after every
-# iteration that the story was committed (a 'feat: <story id> - ...' commit,
-# signed if commit.gpgsign is on, tree clean) and stops the run if not. If
-# signing is on it also test-signs once at startup.
-#
-# When every story passes, ralph moves prd.json and progress.txt next to the
-# run's source document (docs/features/<slug>/ralph/) in one last commit and
-# pushes it, so the run's record merges with the feature and the project root
-# stays clean. Its own bookkeeping (last branch seen, archived runs) lives in
-# <git dir>/ralph/, which is never committed.
+# When every story passes, the agent closes the loop (source document marked
+# complete, branch pushed, PR opened unless RALPH_SKIP_PR=1). The script then
+# moves prd.json and progress.txt next to the source document
+# (docs/features/<slug>/ralph/) in one last commit, pushes it, and checks that
+# the close-out actually happened.
 
 set -e
 
-# Parse arguments
+usage() {
+  cat <<'EOF'
+Usage: ralph [N] [options]
+
+Run Ralph on the prd.json at the root of this repo, on its branchName.
+
+  N, --max-iterations N       Stop after N iterations. Default: the open
+                              stories plus 3 (room for a few retries).
+  --tool claude|amp           Agent CLI to run. Default: claude.
+  --iteration-timeout MIN     Give up on an iteration after MIN minutes
+                              (counts as a failed iteration). Default: 60.
+  --prompt FILE               Use FILE instead of RALPH.md as the prompt.
+  -h, --help                  Show this help.
+
+Environment:
+  RALPH_SKIP_PR=1             Don't push the branch or open a PR at the end.
+
+Each finished story is one conventional commit, `<type>(<story id>): <title>`.
+A story the agent can't finish is recorded as `chore(<story id>): attempt: ...`
+(retried next iteration; two in a row on one story stop the run) or
+`chore(<story id>): blocked: ...` (stops the run for a human).
+EOF
+}
+
+# --- Arguments -----------------------------------------------------------------
+
 TOOL="claude"
-MAX_ITERATIONS=10
+MAX_ITERATIONS=""
+ITERATION_TIMEOUT=60
+PROMPT_OVERRIDE=""
+
+need_value() {
+  if [ -z "$2" ]; then
+    echo "Error: $1 needs a value." >&2
+    exit 1
+  fi
+}
 
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --tool)
-      TOOL="$2"
-      shift 2
-      ;;
-    --tool=*)
-      TOOL="${1#*=}"
-      shift
-      ;;
-    --max-iterations)
-      MAX_ITERATIONS="$2"
-      shift 2
-      ;;
-    --max-iterations=*)
-      MAX_ITERATIONS="${1#*=}"
-      shift
-      ;;
+    -h|--help) usage; exit 0 ;;
+    --tool) need_value "$1" "${2:-}"; TOOL="$2"; shift 2 ;;
+    --tool=*) TOOL="${1#*=}"; shift ;;
+    --max-iterations) need_value "$1" "${2:-}"; MAX_ITERATIONS="$2"; shift 2 ;;
+    --max-iterations=*) MAX_ITERATIONS="${1#*=}"; shift ;;
+    --iteration-timeout) need_value "$1" "${2:-}"; ITERATION_TIMEOUT="$2"; shift 2 ;;
+    --iteration-timeout=*) ITERATION_TIMEOUT="${1#*=}"; shift ;;
+    --prompt) need_value "$1" "${2:-}"; PROMPT_OVERRIDE="$2"; shift 2 ;;
+    --prompt=*) PROMPT_OVERRIDE="${1#*=}"; shift ;;
+    [0-9]*)
+      if [ -n "$MAX_ITERATIONS" ]; then
+        echo "Error: the iteration limit was given twice." >&2
+        exit 1
+      fi
+      MAX_ITERATIONS="$1"; shift ;;
     *)
-      echo "Error: unrecognized argument '$1'."
-      exit 1
-      ;;
+      echo "Error: unrecognized argument '$1'. Run 'ralph --help' for usage." >&2
+      exit 1 ;;
   esac
 done
 
-# Validate tool choice
 if [[ "$TOOL" != "amp" && "$TOOL" != "claude" ]]; then
-  echo "Error: Invalid tool '$TOOL'. Must be 'amp' or 'claude'."
+  echo "Error: --tool must be 'claude' or 'amp', not '$TOOL'." >&2
+  exit 1
+fi
+if [ -n "$MAX_ITERATIONS" ] && ! [[ "$MAX_ITERATIONS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: the iteration limit must be a positive whole number, not '$MAX_ITERATIONS'." >&2
+  exit 1
+fi
+if ! [[ "$ITERATION_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "Error: --iteration-timeout must be a positive whole number of minutes, not '$ITERATION_TIMEOUT'." >&2
   exit 1
 fi
 
-# Validate max_iterations — every unmatched case above now exits, but this
-# still needs to catch --max-iterations/--max-iterations=* being given a
-# non-numeric value directly.
-if ! [[ "$MAX_ITERATIONS" =~ ^[0-9]+$ ]]; then
-  echo "Error: --max-iterations must be a positive integer, got '$MAX_ITERATIONS'."
-  exit 1
-fi
+# --- Environment ---------------------------------------------------------------
 
-# jq is required to read prd.json's branchName for archive detection every
-# iteration (see archive_if_branch_changed below). Fail fast rather than
-# silently skipping that check for the whole run if it's missing.
 if ! command -v jq >/dev/null 2>&1; then
-  echo "Error: jq is required (used to read prd.json's branchName for run archiving) but was not found on PATH."
+  echo "Error: jq is required (Ralph reads and checks prd.json with it) but isn't on PATH." >&2
+  exit 1
+fi
+if ! command -v "$TOOL" >/dev/null 2>&1; then
+  echo "Error: '$TOOL' isn't on PATH." >&2
+  exit 1
+fi
+TIMEOUT_CMD=""
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_CMD="timeout"
+elif command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT_CMD="gtimeout"
+else
+  echo "Note: neither timeout nor gtimeout (coreutils) is installed, so iterations have no time limit."
+fi
+
+if ! ROOT=$(git rev-parse --show-toplevel 2>/dev/null); then
+  echo "Error: run Ralph inside a git repository. It checks every iteration's commits." >&2
+  exit 1
+fi
+cd "$ROOT"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROMPT_FILE="${PROMPT_OVERRIDE:-$SCRIPT_DIR/RALPH.md}"
+if [ ! -f "$PROMPT_FILE" ]; then
+  echo "Error: prompt file $PROMPT_FILE not found." >&2
   exit 1
 fi
 
-CWD="$(pwd)"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
-RALPH_MD_FILE="$SCRIPT_DIR/RALPH.md"
-PRD_FILE="$CWD/prd.json"
-PROGRESS_FILE="$CWD/progress.txt"
-# Ralph's own bookkeeping lives inside the git dir (per worktree), so it's
-# never committed and never makes the tree dirty. Outside git: $CWD/.ralph.
-if GIT_DIR_ABS=$(git -C "$CWD" rev-parse --absolute-git-dir 2>/dev/null); then
-  STATE_DIR="$GIT_DIR_ABS/ralph"
-else
-  STATE_DIR="$CWD/.ralph"
+PRD_FILE="$ROOT/prd.json"
+PROGRESS_FILE="$ROOT/progress.txt"
+if [ ! -f "$PRD_FILE" ]; then
+  echo "Error: there's no prd.json at $ROOT." >&2
+  runs=$(git for-each-ref --format='%(refname:short)' 'refs/heads/ralph/*' | head -5)
+  if [ -n "$runs" ]; then
+    echo "Ralph runs live on their own branches. Switch to one (git switch <branch>), or prepare a new one with /ic:ralph-prep:" >&2
+    sed 's/^/  /' <<<"$runs" >&2
+  else
+    echo "Prepare a run with /ic:ralph-prep." >&2
+  fi
+  exit 1
 fi
-mkdir -p "$STATE_DIR"
-ARCHIVE_DIR="$STATE_DIR/archive"
-LAST_BRANCH_FILE="$STATE_DIR/last-branch"
-# Older versions kept these in the project root; still read the old marker.
-LEGACY_LAST_BRANCH_FILE="$CWD/.last-branch"
-PROMPT_FILE="$CWD/prompt.md"
-
-# Fail fast if the input file the selected tool actually reads is missing —
-# otherwise the iteration silently runs against empty/wrong input. Only amp
-# reads PROMPT_FILE; only the claude path reads RALPH_MD_FILE.
-if [[ "$TOOL" == "amp" ]]; then
-  if [ ! -f "$PROMPT_FILE" ]; then
-    echo "Error: $PROMPT_FILE not found."
-    exit 1
-  fi
-else
-  if [ ! -f "$RALPH_MD_FILE" ]; then
-    echo "Error: $RALPH_MD_FILE not found."
-    exit 1
-  fi
+if ! jq -e '(.branchName | type == "string" and length > 0) and (.userStories | type == "array" and length > 0)
+            and all(.userStories[]; (.id | type == "string") and (.order | type == "number"))' "$PRD_FILE" >/dev/null 2>&1; then
+  echo "Error: $PRD_FILE isn't valid: it needs a branchName and userStories, each with an id and an order." >&2
+  exit 1
+fi
+if [ -n "$(jq -r '[.userStories[].id] | group_by(.) | map(select(length > 1) | .[0]) | join(", ")' "$PRD_FILE")" ]; then
+  echo "Error: $PRD_FILE has duplicate story ids: $(jq -r '[.userStories[].id] | group_by(.) | map(select(length > 1) | .[0]) | join(", ")' "$PRD_FILE")." >&2
+  exit 1
 fi
 
-# Refuse to start on a dirty tree. Ralph commits ALL changes every iteration
-# (RALPH.md step 10) — pre-existing uncommitted work here would get swept
-# into its first commit.
-IS_GIT=0
-if git -C "$CWD" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  IS_GIT=1
-  # (.last-branch and archive/ are where older versions kept their own state.)
-  if [ -n "$(git -C "$CWD" status --porcelain -- ':(exclude).last-branch' ':(exclude)archive')" ]; then
-    echo "Error: $CWD has uncommitted changes."
-    echo "Ralph commits all changes every iteration — commit or stash your work before starting it."
-    exit 1
+BRANCH=$(jq -r '.branchName' "$PRD_FILE")
+SOURCE_DOC=$(jq -r '.sourceDoc // empty' "$PRD_FILE")
+
+# --- The branch ----------------------------------------------------------------
+# Ralph works only on prd.json's branch, and never on the default branch.
+
+DEFAULT_BRANCH=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' || true)
+DEFAULT_BRANCH=${DEFAULT_BRANCH:-$(git config init.defaultBranch 2>/dev/null || echo main)}
+
+check_branch() {
+  local current
+  current=$(git branch --show-current)
+  if [ -n "$DEFAULT_BRANCH" ] && [ "$current" = "$DEFAULT_BRANCH" ]; then
+    echo "on the default branch ($DEFAULT_BRANCH)"
+    return 1
   fi
+  if [ "$current" != "$BRANCH" ]; then
+    echo "on '${current:-a detached HEAD}', not prd.json's branch '$BRANCH'"
+    return 1
+  fi
+}
+
+if [ "$BRANCH" = "$DEFAULT_BRANCH" ]; then
+  echo "Error: prd.json's branchName is the default branch ($DEFAULT_BRANCH). Ralph needs a branch of its own." >&2
+  exit 1
+fi
+if ! WHERE=$(check_branch); then
+  echo "Error: this checkout is $WHERE." >&2
+  if git show-ref --verify -q "refs/heads/$BRANCH"; then
+    echo "Switch to it first: git switch $BRANCH" >&2
+  else
+    echo "No branch '$BRANCH' exists. /ic:ralph-prep creates it with the run's files." >&2
+  fi
+  exit 1
 fi
 
-# --- Commit discipline -------------------------------------------------------
-# One story = one commit, and a failed commit must stop the run: the agent
-# can't be trusted to report it (a story whose commit failed used to be marked
-# passes:true anyway, and its work piled up uncommitted across iterations).
-# These helpers back a preflight at startup and a hard check after every
-# iteration. All of it is skipped outside a git repo.
+# Ralph commits all changes every iteration, so pre-existing work would be
+# swept into its first commit.
+if [ -n "$(git status --porcelain)" ]; then
+  echo "Error: $ROOT has uncommitted changes. Commit or stash them before starting Ralph." >&2
+  exit 1
+fi
+if ! git ls-files --error-unmatch prd.json >/dev/null 2>&1; then
+  echo "Error: prd.json isn't committed. Ralph checks each iteration against the committed version." >&2
+  exit 1
+fi
+
+# --- Signing -------------------------------------------------------------------
 
 signing_enabled() {
-  [ "$IS_GIT" = 1 ] && [ "$(git -C "$CWD" config --type=bool --get commit.gpgsign 2>/dev/null)" = "true" ]
+  [ "$(git config --type=bool --get commit.gpgsign 2>/dev/null)" = "true" ]
 }
 
-# Uncommitted changes, ignoring where older versions kept ralph's bookkeeping.
-dirty_files() {
-  git -C "$CWD" status --porcelain -- ':(exclude).last-branch' ':(exclude)archive'
-}
-
-# If commits are configured to be signed, prove signing works *now*. Uses
-# `git commit-tree -S`, so it goes through git's own signing path (GPG, SSH or
-# X.509) and creates only a dangling object — no ref or index changes. A locked
-# key would otherwise fail every commit of the run, one wasted iteration at a time.
-preflight_signing() {
-  signing_enabled || return 0
-  local tree out
-  tree=$(git -C "$CWD" mktree </dev/null) || return 0
-  if out=$(git -C "$CWD" commit-tree -S "$tree" -m "ralph signing preflight" </dev/null 2>&1); then
-    return 0
+# If commits are signed, prove signing works now. `git commit-tree -S` goes
+# through git's own signing path (GPG, SSH or X.509) and creates only a
+# dangling object. A locked key would otherwise fail every commit of the run.
+if signing_enabled; then
+  tree=$(git mktree </dev/null)
+  if ! out=$(git commit-tree -S "$tree" -m "ralph signing preflight" </dev/null 2>&1); then
+    echo "Error: commit.gpgsign is on but a test signature failed, so every Ralph commit would fail:" >&2
+    echo "$out" | sed 's/^/  /' >&2
+    echo "Unlock your signing key (GPG: run 'echo | gpg --clearsign >/dev/null' in this terminal) and re-run." >&2
+    echo "For a long run, raise default-cache-ttl / max-cache-ttl in ~/.gnupg/gpg-agent.conf." >&2
+    exit 1
   fi
-  echo "Error: commit.gpgsign is on but a test signature failed, so every ralph commit would fail:"
-  echo "$out" | sed 's/^/  /'
-  echo "Unlock your signing key (GPG: run 'echo | gpg --clearsign >/dev/null' in this terminal) and re-run."
-  echo "For a long run, raise default-cache-ttl / max-cache-ttl in ~/.gnupg/gpg-agent.conf."
-  exit 1
+fi
+
+# --- Checking an iteration -----------------------------------------------------
+
+CONVENTIONAL_TYPES='feat|fix|refactor|perf|test|docs|build|ci|chore|style'
+
+regex_escape() {
+  sed 's/[][\.*^$()+?{}|/]/\\&/g' <<<"$1"
 }
 
-# Checks the work since LAST_VERIFIED was committed properly. Prints a list of
-# problems and returns 1 if not. Requires: at least one new commit, one of them
-# titled 'feat: <story id> - ...' for a story id in prd.json, every new commit
-# signed when signing is configured, and a clean working tree.
-verify_commit() {
-  local problems="" mb subjects dirty bad s id found=0
-  local -a revs ids
-  if [ -z "$LAST_VERIFIED" ]; then
-    revs=(HEAD)
-  elif mb=$(git -C "$CWD" merge-base "$LAST_VERIFIED" HEAD 2>/dev/null); then
-    revs=("$mb..HEAD")   # merge-base, so an agent switching branches is judged on its own commits
-  else
-    revs=(-1 HEAD)
-  fi
+open_count() {
+  jq '[.userStories[] | select(.passes != true)] | length' "$PRD_FILE"
+}
 
-  subjects=$(git -C "$CWD" log "${revs[@]}" --format=%s 2>/dev/null)
+# Compares prd.json at commit $1 with the working copy. Prints one JSON object.
+prd_diff() {
+  local before
+  before=$(git show "$1:prd.json")
+  jq -n --argjson b "$before" --slurpfile a "$PRD_FILE" '
+    ($a[0]) as $a
+    | def core: del(.passes, .notes);
+      ([$b.userStories[] | select(.passes != true)] | sort_by(.order) | first | .id) as $expected
+    | {
+        expected: $expected,
+        idsChanged: (([$b.userStories[].id] | sort) != ([$a.userStories[].id] | sort)),
+        topChanged: (($b | del(.userStories)) != ($a | del(.userStories))),
+        edited: [$b.userStories[] as $s | $a.userStories[] | select(.id == $s.id and (core != ($s | core))) | .id],
+        unpassed: [$b.userStories[] as $s | $a.userStories[] | select(.id == $s.id and $s.passes == true and .passes != true) | .id],
+        newlyPassed: [$b.userStories[] as $s | $a.userStories[] | select(.id == $s.id and $s.passes != true and .passes == true) | .id],
+        otherNotes: [$b.userStories[] as $s | $a.userStories[] | select(.id == $s.id and .id != $expected and .notes != $s.notes) | .id]
+      }'
+}
+
+# Checks the iteration that started at commit $1: one finished story in a
+# conventional commit, or an attempt/blocked record that leaves the code alone.
+# Prints the problems and returns 1 if there are any.
+check_iteration() {
+  local start=$1 problems="" where diff subjects files bad id rx s KIND
+
+  if ! where=$(check_branch); then
+    problems+="  - the checkout is now $where"$'\n'
+  fi
+  if [ -n "$(git status --porcelain)" ]; then
+    problems+="  - uncommitted changes remain:"$'\n'"$(git status --porcelain | head -15 | sed 's/^/      /')"$'\n'
+  fi
+  if ! git merge-base --is-ancestor "$start" HEAD 2>/dev/null; then
+    problems+="  - the branch no longer contains the commit the iteration started from (history was rewritten)"$'\n'
+    printf '%s' "$problems"
+    return 1
+  fi
+  subjects=$(git log --format=%s "$start..HEAD")
   if [ -z "$subjects" ]; then
-    problems+="  - no commit was made this iteration"$'\n'
-  else
-    mapfile -t ids < <(jq -r '.userStories[].id' "$PRD_FILE" 2>/dev/null)
-    while IFS= read -r s; do
-      for id in "${ids[@]}"; do
-        if [[ "$s" == "feat: $id - "* ]]; then found=1; fi
-      done
-    done <<<"$subjects"
-    if [ "$found" = 0 ]; then
-      problems+="  - no commit titled 'feat: <story id> - <title>' (latest: $(head -1 <<<"$subjects"))"$'\n'
-    fi
-    if signing_enabled; then
-      bad=$(git -C "$CWD" log "${revs[@]}" --format='%h %G? %s' | awk '$2 !~ /^[GU]$/')
-      if [ -n "$bad" ]; then
-        problems+="  - commit(s) not validly signed (status N = unsigned, B/E/X/Y/R = bad):"$'\n'"$(sed 's/^/      /' <<<"$bad")"$'\n'
-      fi
-    fi
+    problems+="  - no commit was made"$'\n'
+    printf '%s' "$problems"
+    return 1
+  fi
+  if signing_enabled; then
+    bad=$(git log --format='%h %G? %s' "$start..HEAD" | awk '$2 !~ /^[GU]$/')
+    [ -n "$bad" ] && problems+="  - commit(s) not validly signed (N = unsigned, B/E/X/Y/R = bad):"$'\n'"$(sed 's/^/      /' <<<"$bad")"$'\n'
   fi
 
-  dirty=$(dirty_files)
-  if [ -n "$dirty" ]; then
-    problems+="  - uncommitted changes remain:"$'\n'"$(head -15 <<<"$dirty" | sed 's/^/      /')"$'\n'
+  if ! diff=$(prd_diff "$start" 2>/dev/null); then
+    problems+="  - prd.json is no longer valid JSON"$'\n'
+    printf '%s' "$problems"
+    return 1
+  fi
+  id=$(jq -r '.expected // empty' <<<"$diff")
+  rx=$(regex_escape "$id")
+  [ "$(jq '.idsChanged' <<<"$diff")" = true ] && problems+="  - stories were added to or removed from prd.json"$'\n'
+  [ "$(jq '.topChanged' <<<"$diff")" = true ] && problems+="  - prd.json's top-level fields (branchName, sourceDoc, description...) were changed"$'\n'
+  s=$(jq -r '.edited | join(", ")' <<<"$diff")
+  [ -n "$s" ] && problems+="  - stories were rewritten (only passes and notes may change): $s"$'\n'
+  s=$(jq -r '.unpassed | join(", ")' <<<"$diff")
+  [ -n "$s" ] && problems+="  - stories went back to not passing: $s"$'\n'
+  s=$(jq -r '.otherNotes | join(", ")' <<<"$diff")
+  [ -n "$s" ] && problems+="  - notes changed on stories other than $id: $s"$'\n'
+
+  local newly
+  newly=$(jq -r '.newlyPassed | join(" ")' <<<"$diff")
+  if grep -Eq "^chore\($rx\): (attempt|blocked): .+" <<<"$subjects"; then
+    KIND=$(grep -Eo -m1 "^chore\($rx\): (attempt|blocked)" <<<"$subjects" | sed 's/.*: //')
+    [ -n "$newly" ] && problems+="  - an $KIND commit, but prd.json marks $newly as passing"$'\n'
+    files=$(git diff --name-only "$start" HEAD | grep -vxE 'prd\.json|progress\.txt' || true)
+    [ -n "$files" ] && problems+="  - an $KIND commit must only change prd.json and progress.txt (revert the code), but it also changes:"$'\n'"$(head -15 <<<"$files" | sed 's/^/      /')"$'\n'
+  else
+    KIND=complete
+    if [ "$newly" != "$id" ]; then
+      problems+="  - expected exactly the next open story, $id, to newly pass; newly passing: ${newly:-none}"$'\n'
+    fi
+    if ! grep -Eq "^($CONVENTIONAL_TYPES)\($rx\)!?: .+" <<<"$subjects"; then
+      problems+="  - no commit titled '<type>($id): <title>' (latest: $(head -1 <<<"$subjects"))"$'\n'
+    fi
   fi
 
   [ -z "$problems" ] && return 0
@@ -200,167 +309,128 @@ verify_commit() {
   return 1
 }
 
-if [ "$IS_GIT" = 1 ]; then
-  preflight_signing
-  LAST_VERIFIED=$(git -C "$CWD" rev-parse --verify -q HEAD || true)
-else
-  echo "Note: $CWD is not a git repo — skipping commit checks."
-fi
+# --- Finishing -----------------------------------------------------------------
 
-# Archive the previous run and reset progress.txt if prd.json's branchName
-# has changed since we last saw it. Called at the top of every iteration
-# (not just once at startup) so a prd.json edit mid-run is still caught.
-archive_if_branch_changed() {
-  if [ ! -f "$PRD_FILE" ]; then
-    return
-  fi
-
-  local current_branch
-  if ! current_branch=$(jq -r '.branchName // empty' "$PRD_FILE"); then
-    echo "Error: failed to parse $PRD_FILE with jq — fix the JSON before continuing."
-    exit 1
-  fi
-  if [ -z "$current_branch" ]; then
-    return
-  fi
-
-  local marker="$LAST_BRANCH_FILE"
-  [ -f "$marker" ] || marker="$LEGACY_LAST_BRANCH_FILE"
-  if [ -f "$marker" ]; then
-    local last_branch
-    last_branch=$(cat "$marker" 2>/dev/null || echo "")
-    if [ -n "$last_branch" ] && [ "$current_branch" != "$last_branch" ]; then
-      local archive_date folder_name archive_folder
-      archive_date=$(date +%Y-%m-%d)
-      # Strip "ralph/" prefix from branch name for folder
-      folder_name=$(echo "$last_branch" | sed 's|^ralph/||')
-      archive_folder="$ARCHIVE_DIR/$archive_date-$folder_name"
-
-      echo "Archiving previous run: $last_branch"
-      mkdir -p "$archive_folder"
-      [ -f "$PRD_FILE" ] && cp "$PRD_FILE" "$archive_folder/"
-      [ -f "$PROGRESS_FILE" ] && cp "$PROGRESS_FILE" "$archive_folder/"
-      echo "   Archived to: $archive_folder"
-
-      # Reset progress file for new run
-      echo "# Ralph Progress Log" > "$PROGRESS_FILE"
-      echo "Started: $(date)" >> "$PROGRESS_FILE"
-      echo "---" >> "$PROGRESS_FILE"
-    fi
-  fi
-
-  echo "$current_branch" > "$LAST_BRANCH_FILE"
-  # Retire the old root-level marker once it's been read, unless it's tracked
-  # (then removing it would dirty the tree; it's harmless where it is).
-  if [ -f "$LEGACY_LAST_BRANCH_FILE" ] && ! git -C "$CWD" ls-files --error-unmatch .last-branch >/dev/null 2>&1; then
-    rm -f "$LEGACY_LAST_BRANCH_FILE"
-  fi
-}
-
-# Move this run's prd.json and progress.txt next to its source document
-# (docs/features/<slug>/ralph/) in one last commit, and push it when the branch
-# has an upstream (the agent pushed it and opened the PR just before). Failures
-# only warn: the stories are done either way.
+# Moves this run's prd.json and progress.txt next to its source document
+# (docs/features/<slug>/ralph/) in one last commit, and pushes it when the
+# branch has an upstream. Failures only warn: the stories are done either way.
 archive_run_files() {
-  [ "$IS_GIT" = 1 ] || return 0
-  local source dest branch
-  source=$(jq -r '.sourceDoc // empty' "$PRD_FILE" 2>/dev/null) || return 0
-  if [ -z "$source" ]; then
+  local dest
+  [ -n "$SOURCE_DOC" ] || return 0
+  if [ ! -d "$ROOT/$(dirname "$SOURCE_DOC")" ]; then
+    echo "Note: sourceDoc's folder $(dirname "$SOURCE_DOC") doesn't exist; leaving prd.json and progress.txt in place."
     return 0
   fi
-  if [ ! -d "$CWD/$(dirname "$source")" ]; then
-    echo "Note: sourceDoc's folder $(dirname "$source") doesn't exist; leaving prd.json and progress.txt in place."
-    return 0
+  dest="$(dirname "$SOURCE_DOC")/ralph"
+  if [ -e "$ROOT/$dest/prd.json" ]; then
+    dest="$dest/$(date +%Y-%m-%d)-${BRANCH#ralph/}"
   fi
-  dest="$(dirname "$source")/ralph"
-  if [ -e "$CWD/$dest/prd.json" ]; then
-    branch=$(jq -r '.branchName // "run"' "$PRD_FILE" 2>/dev/null | sed 's|^ralph/||')
-    dest="$dest/$(date +%Y-%m-%d)-$branch"
+  mkdir -p "$ROOT/$dest"
+  git mv prd.json "$dest/" 2>/dev/null || mv "$PRD_FILE" "$ROOT/$dest/"
+  if [ -f "$PROGRESS_FILE" ]; then
+    git mv progress.txt "$dest/" 2>/dev/null || mv "$PROGRESS_FILE" "$ROOT/$dest/"
   fi
-  mkdir -p "$CWD/$dest"
-  mv "$PRD_FILE" "$CWD/$dest/"
-  [ -f "$PROGRESS_FILE" ] && mv "$PROGRESS_FILE" "$CWD/$dest/"
-  if ! { git -C "$CWD" rm -q --cached --ignore-unmatch prd.json progress.txt &&
-         git -C "$CWD" add -A -- "$dest" &&
-         git -C "$CWD" commit -q -m "chore: archive Ralph run to $dest"; }; then
+  if ! git add -A -- "$dest" || ! git add -u || ! git commit -q -m "chore(ralph): archive run to $dest"; then
     echo "Warning: couldn't commit the run files moved to $dest; commit them by hand."
     return 0
   fi
   echo "Run files archived to $dest."
-  if [ "${RALPH_SKIP_PR:-}" != 1 ] && git -C "$CWD" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
-    git -C "$CWD" push -q || echo "Warning: couldn't push the archive commit; push the branch by hand."
+  if [ "${RALPH_SKIP_PR:-}" != 1 ] && git rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then
+    git push -q || echo "Warning: couldn't push the archive commit; push the branch by hand."
   fi
 }
 
-# Check for presence of PRD file
-if [ ! -f "$PRD_FILE" ]; then
-  echo "Error: $PRD_FILE not found. Cannot continue."
+# Checks the agent's close-out actually happened, and says how to finish
+# anything it missed.
+check_finish() {
+  local missing=()
+  if [ -n "$SOURCE_DOC" ] && [ -f "$ROOT/$SOURCE_DOC" ]; then
+    if ! awk '/<implementation>/,/<\/implementation>/' "$ROOT/$SOURCE_DOC" | grep -q '<status>complete</status>'; then
+      missing+=("$SOURCE_DOC: set <implementation><status> to complete and <completed> to today, then commit and push.")
+    fi
+  fi
+  if [ "${RALPH_SKIP_PR:-}" != 1 ]; then
+    if ! git rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then
+      missing+=("The branch isn't pushed: git push -u origin $BRANCH")
+    elif [ -n "$(git rev-list '@{u}..HEAD')" ]; then
+      missing+=("Some commits aren't pushed: git push")
+    fi
+    if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+      missing+=("gh isn't installed or logged in, so the PR couldn't be checked. Open one for $BRANCH if there isn't one.")
+    elif ! gh pr view "$BRANCH" --json url >/dev/null 2>&1; then
+      missing+=("No PR is open for $BRANCH: gh pr create --head $BRANCH --fill, then put its URL in ${SOURCE_DOC:-the source document}'s <pr-url>.")
+    fi
+  fi
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo ""
+    echo "The close-out isn't finished:"
+    printf '  - %s\n' "${missing[@]}"
+  fi
+}
+
+finish() {
+  echo ""
+  echo "Ralph completed every story."
+  archive_run_files
+  check_finish
+  exit 0
+}
+
+# --- The loop ------------------------------------------------------------------
+
+OPEN=$(open_count)
+if [ "$OPEN" = 0 ]; then
+  echo "Every story in prd.json already passes."
+  finish
+fi
+MAX_ITERATIONS="${MAX_ITERATIONS:-$((OPEN + 3))}"
+
+if [ ! -f "$PROGRESS_FILE" ]; then
+  echo "Error: progress.txt is missing. /ic:ralph-prep creates it with the run's files." >&2
   exit 1
 fi
 
-# Initialize progress file if it doesn't exist
-if [ ! -f "$PROGRESS_FILE" ]; then
-  echo "# Ralph Progress Log" > "$PROGRESS_FILE"
-  echo "Started: $(date)" >> "$PROGRESS_FILE"
-  echo "---" >> "$PROGRESS_FILE"
-fi
-
-# Suggest matching MAX_ITERATIONS to the PRD's remaining (non-passing) story
-# count instead of the arbitrary default — a story already marked passes:true
-# needs no further iteration. Only asks when it would change anything, and
-# only when there's a terminal to ask on — never hang a non-interactive run.
-if [ -t 0 ]; then
-  if ! stories=$(jq '[.userStories[] | select(.passes != true)] | length' "$PRD_FILE"); then
-    echo "Error: failed to parse $PRD_FILE with jq — fix the JSON before continuing."
-    exit 1
-  fi
-  if [ "$stories" -gt 0 ] && [ "$stories" != "$MAX_ITERATIONS" ]; then
-    read -r -p "There are $stories story/stories left to complete in the PRD. Use $stories iterations instead of $MAX_ITERATIONS? [y/N] " answer
-    if [[ "$answer" =~ ^[Yy]$ ]]; then
-      MAX_ITERATIONS="$stories"
-    fi
-  fi
-fi
-
-echo "Starting Ralph - Tool: $TOOL - Max iterations: $MAX_ITERATIONS"
-
+RENDERED_PROMPT="$(mktemp)"
 OUTPUT_FILE="$(mktemp)"
-trap 'rm -f "$OUTPUT_FILE"' EXIT
+trap 'rm -f "$OUTPUT_FILE" "$RENDERED_PROMPT"' EXIT
+prompt_text=$(<"$PROMPT_FILE")
+prompt_text=${prompt_text//'{{PROJECT_ROOT}}'/$ROOT}
+printf '%s\n' "$prompt_text" >"$RENDERED_PROMPT"
+
+echo "Starting Ralph on $BRANCH - tool: $TOOL - $OPEN open stories - at most $MAX_ITERATIONS iterations of up to $ITERATION_TIMEOUT minutes each"
 
 CONSECUTIVE_FAILURES=0
 MAX_CONSECUTIVE_FAILURES=3
+LAST_ATTEMPT_STORY=""
+ATTEMPTS=0
+MAX_ATTEMPTS=2
 
-for i in $(seq 1 $MAX_ITERATIONS); do
-  archive_if_branch_changed
-
+for i in $(seq 1 "$MAX_ITERATIONS"); do
   echo ""
   echo "==============================================================="
-  echo "  Ralph Iteration $i of $MAX_ITERATIONS ($TOOL)"
+  echo "  Ralph iteration $i of $MAX_ITERATIONS ($TOOL), $(open_count) stories open"
   echo "==============================================================="
 
-  # Run the selected tool with the ralph prompt. set -e is suspended around
-  # the pipeline so a nonzero tool exit doesn't kill the script before we
-  # can inspect and report it — a crash is no longer indistinguishable from
-  # "ran fine, just didn't finish a story yet."
-  set +e
+  START=$(git rev-parse HEAD)
+  run=()
+  [ -n "$TIMEOUT_CMD" ] && run=("$TIMEOUT_CMD" "${ITERATION_TIMEOUT}m")
   if [[ "$TOOL" == "amp" ]]; then
-    cat "$PROMPT_FILE" | amp --dangerously-allow-all 2>&1 | tee "$OUTPUT_FILE" >&2
+    run+=(amp --dangerously-allow-all)
   else
-    # Claude Code: use --dangerously-skip-permissions for autonomous operation, --print for output
-    claude --dangerously-skip-permissions --print < "$RALPH_MD_FILE" 2>&1 | tee "$OUTPUT_FILE" >&2
+    run+=(claude --dangerously-skip-permissions --print)
   fi
+  # set -e is suspended so a failing tool can be reported rather than killing the script.
+  set +e
+  "${run[@]}" <"$RENDERED_PROMPT" 2>&1 | tee "$OUTPUT_FILE" >&2
   EXIT_CODE=${PIPESTATUS[0]}
   set -e
   OUTPUT="$(cat "$OUTPUT_FILE")"
 
-  # `claude --print` can exit 0 even when it never ran — e.g. an expired
-  # OAuth session prints as its "response" instead of failing the process.
-  # That's not transient like a flaky call: retrying won't help until the
-  # session is renewed, so stop now instead of burning the rest of the
-  # iterations on instant no-op "successes".
-  if echo "$OUTPUT" | grep -qi "OAuth session expired\|Failed to authenticate"; then
+  # `claude --print` can exit 0 without running, printing an expired login as
+  # its "response". Retrying won't help until the session is renewed.
+  if grep -qi "OAuth session expired\|Failed to authenticate" <<<"$OUTPUT"; then
     echo ""
-    echo "Iteration $i: $TOOL reported an expired/invalid login session, not actual work."
+    echo "Iteration $i: $TOOL reported an expired or invalid login, not actual work."
     echo "Re-authenticate (e.g. run 'claude /login') and re-run ralph."
     exit 1
   fi
@@ -368,9 +438,18 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   if [ "$EXIT_CODE" -ne 0 ]; then
     CONSECUTIVE_FAILURES=$((CONSECUTIVE_FAILURES + 1))
     echo ""
-    echo "Iteration $i failed: $TOOL exited with status $EXIT_CODE ($CONSECUTIVE_FAILURES consecutive failure(s))."
+    if [ "$EXIT_CODE" = 124 ] && [ -n "$TIMEOUT_CMD" ]; then
+      echo "Iteration $i timed out after $ITERATION_TIMEOUT minutes ($CONSECUTIVE_FAILURES failure(s) in a row)."
+    else
+      echo "Iteration $i failed: $TOOL exited with status $EXIT_CODE ($CONSECUTIVE_FAILURES failure(s) in a row)."
+    fi
+    # Half-done work can't be trusted or retried on top of.
+    if [ "$(git rev-parse HEAD)" != "$START" ] || [ -n "$(git status --porcelain)" ]; then
+      echo "It left commits or changes behind, so Ralph stops here. Inspect them (git log $START..HEAD, git status), keep or discard them, and re-run."
+      exit 1
+    fi
     if [ "$CONSECUTIVE_FAILURES" -ge "$MAX_CONSECUTIVE_FAILURES" ]; then
-      echo "Aborting after $CONSECUTIVE_FAILURES consecutive failures — check the tool output above."
+      echo "Stopping after $CONSECUTIVE_FAILURES failed iterations in a row. Check the output above."
       exit 1
     fi
     sleep 2
@@ -378,10 +457,8 @@ for i in $(seq 1 $MAX_ITERATIONS); do
   fi
   CONSECUTIVE_FAILURES=0
 
-  # A failed commit is fatal, never a retry: the cause (locked key, failing
-  # hook) is environmental, so another iteration would only pile more
-  # uncommitted work on top. RALPH.md tells the agent to print COMMIT_FAILED
-  # and stop; the verification below is what actually enforces it.
+  # A failed commit is fatal: the cause (a locked key, a failing hook) is
+  # environmental, so another iteration would only pile up uncommitted work.
   if grep -q '^COMMIT_FAILED:' <<<"$OUTPUT"; then
     echo ""
     echo "Iteration $i: the agent reported a failed commit:"
@@ -390,37 +467,57 @@ for i in $(seq 1 $MAX_ITERATIONS); do
     exit 1
   fi
 
-  if [ "$IS_GIT" = 1 ]; then
-    if ! PROBLEMS=$(verify_commit); then
-      echo ""
-      echo "Iteration $i did not leave a properly committed story — stopping:"
-      printf '%s\n' "$PROBLEMS"
-      echo "Fix the cause (a signing failure is the usual one), commit any pending work by hand, and re-run ralph."
+  if ! PROBLEMS=$(check_iteration "$START"); then
+    echo ""
+    echo "Iteration $i didn't leave a properly recorded story, so Ralph stops here:"
+    printf '%s\n' "$PROBLEMS"
+    echo "Fix it (git log $START..HEAD shows what the iteration did) and re-run ralph."
+    exit 1
+  fi
+  # check_iteration ran in a subshell; work out the outcome again here.
+  STORY=$(git show "$START:prd.json" | jq -r '[.userStories[] | select(.passes != true)] | sort_by(.order) | first | .id')
+  SUBJECTS=$(git log --format=%s "$START..HEAD")
+  RX=$(regex_escape "$STORY")
+
+  if grep -Eq "^chore\($RX\): blocked: " <<<"$SUBJECTS" || grep -q '^STORY_BLOCKED:' <<<"$OUTPUT"; then
+    echo ""
+    echo "Story $STORY is blocked and needs a human:"
+    { grep -m1 '^STORY_BLOCKED:' <<<"$OUTPUT" || grep -Em1 "^chore\($RX\): blocked: " <<<"$SUBJECTS"; } | sed 's/^/  /'
+    jq -r --arg id "$STORY" '.userStories[] | select(.id == $id) | .notes // empty' "$PRD_FILE" | sed 's/^/  /'
+    echo "Settle it (update the story's notes or the code), commit, and re-run ralph."
+    exit 1
+  fi
+
+  if grep -Eq "^chore\($RX\): attempt: " <<<"$SUBJECTS"; then
+    if [ "$STORY" = "$LAST_ATTEMPT_STORY" ]; then ATTEMPTS=$((ATTEMPTS + 1)); else ATTEMPTS=1; fi
+    LAST_ATTEMPT_STORY=$STORY
+    echo ""
+    echo "Iteration $i: story $STORY didn't pass (attempt $ATTEMPTS of $MAX_ATTEMPTS): $(grep -Em1 "^chore\($RX\): attempt: " <<<"$SUBJECTS" | sed 's/^[^:]*: attempt: //')"
+    if [ "$ATTEMPTS" -ge "$MAX_ATTEMPTS" ]; then
+      echo "Stopping: $STORY failed $ATTEMPTS iterations in a row. Its notes:"
+      jq -r --arg id "$STORY" '.userStories[] | select(.id == $id) | .notes // empty' "$PRD_FILE" | sed 's/^/  /'
+      echo "Split or clarify the story (or fix what blocks it), commit, and re-run ralph."
       exit 1
     fi
-    LAST_VERIFIED=$(git -C "$CWD" rev-parse HEAD)
+    sleep 2
+    continue
   fi
 
-  # Check for completion signal. The tag must be alone on its own line (an
-  # agent explaining that it is *not* emitting it quotes it mid-sentence — that
-  # once ended a run with 32 stories left), and prd.json must agree that no
-  # story is still open. A signal that prd.json contradicts is ignored.
-  if grep -qx '[[:space:]]*<promise>COMPLETE</promise>[[:space:]]*' <<<"$OUTPUT"; then
-    if OPEN=$(jq '[.userStories[]? | select(.passes != true)] | length' "$PRD_FILE" 2>/dev/null) && [ "$OPEN" = 0 ]; then
-      echo ""
-      echo "Ralph completed all tasks!"
-      echo "Completed at iteration $i of $MAX_ITERATIONS"
-      archive_run_files
-      exit 0
+  LAST_ATTEMPT_STORY=""
+  ATTEMPTS=0
+  echo ""
+  echo "Iteration $i: story $STORY passes."
+
+  if [ "$(open_count)" = 0 ]; then
+    if ! grep -qx '[[:space:]]*<promise>COMPLETE</promise>[[:space:]]*' <<<"$OUTPUT"; then
+      echo "Every story passes, but the agent didn't signal completion, so its close-out may be missing."
     fi
-    echo "Ignoring the completion signal: ${OPEN:-prd.json unreadable} story/stories not passing in $PRD_FILE."
+    finish
   fi
-
-  echo "Iteration $i complete. Continuing..."
   sleep 2
 done
 
 echo ""
-echo "Ralph reached max iterations ($MAX_ITERATIONS) without completing all tasks."
-echo "Check $PROGRESS_FILE for status."
+echo "Ralph reached its limit of $MAX_ITERATIONS iterations with $(open_count) stories still open."
+echo "Check $PROGRESS_FILE, then re-run ralph to carry on."
 exit 1

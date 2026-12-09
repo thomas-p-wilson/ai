@@ -139,7 +139,7 @@ If the project has no checks at all, use "Project builds and runs", and say so w
 
 ## 4. Set up the branch
 
-`bin/ralph.sh` refuses to start with uncommitted changes, so commit the run's files on its own branch.
+`bin/ralph.sh` refuses to start with uncommitted changes, or anywhere but on `branchName`, so commit the run's files on that branch.
 
 1. **Find the default branch:** `git symbolic-ref --short refs/remotes/origin/HEAD` (strip `origin/`). If that fails, use `gh repo view --json defaultBranchRef`, and if that fails too, the current branch.
 2. **Choose where the run happens**, with AskUserQuestion:
@@ -151,12 +151,12 @@ If the project has no checks at all, use "Project builds and runs", and say so w
    - the source document's `<implementation>` block, set to `<status>in-progress</status>` with `<ralph-branch>` set to the branch.
 
    If the base branch still has a `prd.json` or `progress.txt` in its root from an older run, move them to `archive/<date>-<old branch name without ralph/>/` in the same commit.
-4. **Commit** them as `chore: prepare Ralph run for <slug>`, with the repo's normal git config. Never bypass signing or hooks. If the commit fails, stop and show the error.
+4. **Commit** them as `chore(ralph): prepare run for <slug>`, with the repo's normal git config. Never bypass signing or hooks. If the commit fails, stop and show the error.
 5. **Report:**
    - the story count;
    - which checks every story ends with;
    - any could-haves left out;
-   - where the run happens, and the exact command to start it, e.g. `cd .worktrees/ralph-task-status && ralph --tool claude <story count>`.
+   - where the run happens, and the exact command to start it, e.g. `cd .worktrees/ralph-task-status && ralph`. With no number, `ralph` allows the open stories plus 3 iterations; `ralph <N>` sets the limit, and `ralph --help` lists the other options.
 
 ## When Ralph finishes
 
