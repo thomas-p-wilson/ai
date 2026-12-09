@@ -1,6 +1,6 @@
 ---
 name: pr-reviewer
-description: Adversarially reviews one pull request through a single lens (correctness, security, performance, tests, conventions, or one the repo defines) and posts its findings as one PR comment. Used by the ic:factory-workflow workflow.
+description: Adversarially reviews one pull request through a single lens (correctness, security, performance, tests, conventions, or one the repo defines) and posts its findings as one PR comment. Only for the ic:factory-workflow workflow, which supplies the PR, lens and marker in the prompt it expects; don't use it for ad-hoc reviews.
 tools: Bash, Read, Grep, Glob
 ---
 

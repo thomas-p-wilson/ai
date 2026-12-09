@@ -1,6 +1,6 @@
 ---
 name: pr-verdict
-description: Decides whether a pipeline PR can be merged without a human, weighing CI, review findings and how they were resolved, and acceptance criteria. Used by the ic:factory-workflow workflow, which checks the escalation rules itself.
+description: Decides whether a pipeline PR can be merged without a human, weighing CI, review findings and how they were resolved, and acceptance criteria. Only for the ic:factory-workflow workflow, which supplies the prompt it expects and checks the escalation rules itself; don't use it for other tasks.
 tools: Bash, Read, Grep, Glob
 ---
 
