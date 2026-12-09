@@ -14,7 +14,7 @@ Converts an existing PRD (`prd.md`) or CRD (`cr.md`) to the prd.json format that
 
 Take a PRD or CRD (markdown file or text) and convert it to `prd.json` in your ralph directory.
 
-**If converting a CRD:** its `<requirements>` (each already MoSCoW-prioritized) map to user stories directly — one requirement per story unless it fails the size rule below. Attach whichever of the CRD's `<acceptance-criteria>` entries verify that requirement; carry over `<impact-analysis>` file paths into the story description where useful for context.
+**If converting a CRD:** first check its state. If `<meta><status>` is `draft`, list its `<tbd>` items and ask whether to settle them first (`/ic:crd --resume <slug>`) or convert anyway. If `<implementation><status>` is `filed`, its work was already filed as GitHub issues for `/ic:factory` (listed in `<implementation><issues>`): say so and ask before converting, since both routes would build the same thing. Then: its `<requirements>` (each already MoSCoW-prioritized) map to user stories directly — one requirement per story unless it fails the size rule below. Attach whichever of the CRD's `<acceptance-criteria>` entries verify that requirement (each criterion names its requirement in a `requirement` attribute; older CRDs may not, so match by content); carry over `<impact-analysis>` file paths into the story description where useful for context.
 
 **After writing `prd.json`**, update the source CRD/PRD's own `<implementation>` block (see `/ic:crd`'s and `/ic:prd`'s schemas): set `<status>in-progress</status>` and `<ralph-branch>` to the `branchName` you picked. This is what lets `bin/ralph.sh` find its way back to the source doc at completion, and what `/ic:board` reads to show live progress — don't skip it.
 

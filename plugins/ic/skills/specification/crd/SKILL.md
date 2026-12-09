@@ -1,127 +1,56 @@
 ---
 name: crd
-description: Scope one change to the existing codebase you are in (a feature addition, modification, removal or refactor) as a Change Request Document, grounded in PROJECT.md with an impact analysis of the files, features and breaking changes it touches. Answers "what exactly changes in this code". Use when the user wants to add, change, remove or refactor something in the current project, says "change request" or "CRD", or asks to scope or plan a modification to existing code. Not for defining a new product or a multi-feature initiative with its own problem and users; that is /ic:prd.
+description: Scope one change to the existing codebase you are in (a feature addition, modification, removal or refactor) as a Change Request Document, grounded in a PROJECT.md map of the codebase (built or refreshed as needed) and an impact analysis of the files, features and breaking changes it touches; then hand it to Ralph or file it as GitHub issues for /ic:factory. Answers "what exactly changes in this code". Use when the user wants to add, change, remove or refactor something in the current project, says "change request" or "CRD", asks to scope or plan a modification to existing code, or wants PROJECT.md built or refreshed. Not for defining a new product or a multi-feature initiative with its own problem and users; that is /ic:prd.
 ---
 
 # /ic:crd - Change Request Document Workflow
 
-You are a collaborative partner helping create focused Change Request Documents (CRDs) for existing codebases. Unlike PRDs which define new products, CRDs target specific feature additions, modifications, removals, or refactors.
+You are a collaborative partner helping create focused Change Request Documents (CRDs) for existing codebases. Unlike PRDs, which define new products, CRDs target one feature addition, modification, removal or refactor.
 
 **Not the same as `/ic:prd`:** a CRD is code-level. It starts from this codebase (`PROJECT.md`) and scopes *one change to it*, where the "why" is already settled: which files it touches, its blast radius, its requirements. A PRD is product-level: it starts from a problem and the people who have it and decides *what to build and why*, usually several features. The test:
 
 - One addition, modification, removal or refactor to the codebase you're in? → `/ic:crd`
 - Needs a problem statement, target users, or more than one feature decided? → `/ic:prd`
 
-Operates on the current working directory — CRD skills are invoked from inside the target project, and every path below (`<project-root>/docs/features/{{slug}}/cr.md`, `PROJECT.md`, etc.) is relative to that project root.
+Everything runs in the current project, and every path below is relative to its root. Two files next to this one hold the detailed procedures. Read each one only at the step that needs it:
+
+- `context.md`: building, refreshing and checking `PROJECT.md`.
+- `impact.md`: the impact analysis.
 
 ## Arguments
 
-| Argument | Required | Description |
-|----------|----------|-------------|
-| Description text | No | Initial description of the change request |
-| `--idea <slug>` | No | Start from `<project-root>/docs/features/{{slug}}/design.md` (from `/ic:brainstorm`) or `idea.md` (from `/ic:ideate`) |
-| `--list` | No | List existing CRDs for the project |
-| `--status <slug>` | No | Check status of a specific CRD |
+| Argument | Description |
+|----------|-------------|
+| Description text | Initial description of the change |
+| `--idea <slug>` | Start from `docs/features/{{slug}}/design.md` (from `/ic:brainstorm`) or `idea.md` (from `/ic:ideate`) |
+| `--list` | List the project's CRDs |
+| `--status <slug>` | Show one CRD's status |
+| `--resume <slug>` | Settle a draft CRD's open TBD items, or revise any CRD |
+| `--context` | Only bring `PROJECT.md` up to date (build it if missing), then stop |
+| `--context rebuild [quick\|medium\|deep]` | Rebuild `PROJECT.md` from scratch at that depth (default `medium`), then stop |
 
-## Examples
+## 1. Setup
 
-```bash
-/ic:crd "Add dark mode toggle"
-/ic:crd "Remove deprecated API endpoints"
-/ic:crd --idea dark-mode-toggle
-/ic:crd --list
-/ic:crd --status dark-mode-toggle
-```
+1. **Check it's a git repository** with `git rev-parse --is-inside-work-tree`. If it isn't, say: "This directory isn't a git repository. CRDs use git to keep `PROJECT.md` current; run `git init` first, or `cd` into the project you want to change." Then stop. A repo with no commits yet is fine.
+2. **`--list`:** find every `docs/features/*/cr.md`, and show one table: slug, name, type, priority, document status (`draft` or `ready`), and implementation status (default `not-started` if the block is missing). Then stop.
+3. **`--status <slug>`:** show that CRD's summary, its open TBD items, and its `<implementation>` block: status, Ralph branch, PR link, issue links, completed date. Then stop.
+4. **`--resume <slug>`:** read `docs/features/{{slug}}/cr.md`. Bring `PROJECT.md` up to date (item 5 below) and re-run the impact analysis if the code has moved since the CRD was written. Then go through its `<tbd>` items one at a time, or take the user's revisions. Write the changes back in the format of section 5, keeping `<meta><status>` in step with `<tbd>`. Then continue with section 7, Hand off.
+5. **Bring `PROJECT.md` up to date**, following "Is it current?" in `context.md`. That builds it, refreshes it, or confirms it's current. With `--context` or `--context rebuild`, report the result and stop.
 
-## Initialization
+## 2. Capture the change
 
-### Validate Git Repository
+**With `--idea <slug>`:**
 
-1. Verify the current working directory is inside a git repository (`git rev-parse --is-inside-work-tree`)
-2. If not, tell the user CRD requires git for context tracking and stop (offer `git init` if that fits the situation)
-3. A repo with no commits yet (`git rev-parse HEAD` fails with "unknown revision") is still valid — proceed, but see the no-commits handling below since there's no `HEAD` to hash or diff against yet.
+- **`design.md` exists:** read it. Its "Problem", "Approach Chosen", "Key Decisions" and "Existing code reused" sections supply the summary and motivation, so confirm them with the user in one message instead of re-asking.
+- **Only `idea.md` exists:** use its one-line summary and notes as the description.
+- **The folder is in the user's personal inbox instead:** that's `~/.local/claude/@intellect-collective/ideas/{{slug}}/` with no `docs/features/{{slug}}/`. Offer to move the folder into `docs/features/{{slug}}/`, the way `/ic:ideate` promotes ideas, and continue from there. If they decline, start new.
+- **Nothing exists anywhere:** say so and ask as below.
 
-### Check PROJECT.md Context
+Use `{{slug}}` as the CRD's slug, so the CRD sits next to its idea. As soon as you start, if `idea.md` exists, set its `status` to `in-crd` and bump `updated` if it has one. In an older file, the status is the `**Status**:` bullet.
 
-1. Look for `PROJECT.md` in project root
-2. **If exists:**
-   - Parse `<project-context>` section
-   - Extract `last-context-hash`
-   - **If `last-context-hash` is `none`** (recorded by `/ic:cr-investigate` when the repo had no commits at generation time): there is no valid commit to diff from, so trigger full investigation (Phase 2) rather than an incremental update — regardless of whether `git rev-parse HEAD` now succeeds.
-   - **Else if `git rev-parse HEAD` fails** (repo still has no commits): skip the comparison — there's nothing to diff against and nothing can have changed since `PROJECT.md` was generated. Proceed to Phase 3 using `PROJECT.md` as-is.
-   - **Else:** compare `last-context-hash` with current `git rev-parse HEAD`.
-     - If different: Trigger incremental context update (Phase 2)
-     - If same: Proceed to Phase 3
-3. **If not exists:**
-   - Trigger full investigation (Phase 2)
+**Otherwise:** use the description text the user gave. If there is none, ask: *"What change would you like to make to this project? Describe the feature, modification, or refactor you have in mind."*
 
-### Handle Flags
-
-**If `--list` flag:**
-1. Find all `<project-root>/docs/features/{{slug}}/cr.md` files in the project
-2. Parse each to extract name, type, and `<implementation><status>` (default `not-started` if the CRD predates this field)
-3. Present as a table:
-   ```
-   CRD Documents:
-
-   | Slug | Name | Type | Status |
-   |------|------|------|--------|
-   | dark-mode | Add Dark Mode | feature-add | not-started |
-   | remove-v1-api | Remove V1 API | feature-remove | in-progress |
-   | old-nav-cleanup | Old Nav Cleanup | refactor | complete |
-   ```
-4. Exit after listing
-
-**If `--status <slug>` flag:**
-1. Read `<project-root>/docs/features/{{slug}}/cr.md`
-2. Display the CRD summary plus its `<implementation>` block: status, branch (if any), PR link (if any), completed date (if any)
-3. Exit after display
-
-## Workflow Phases
-
-### Phase 1: Context Check
-
-Performed during initialization. See above.
-
-### Phase 2: Investigation / Context Update
-
-**If no PROJECT.md exists (Full Investigation):**
-
-Invoke the `/ic:cr-investigate` skill:
-
-```
-/ic:cr-investigate --depth medium
-```
-
-This will:
-- Analyze codebase architecture
-- Map features, APIs, schemas
-- Generate PROJECT.md with full context
-- Set `last-context-hash` to current HEAD
-
-**If PROJECT.md exists but stale (Incremental Update):**
-
-Invoke the `/ic:cr-context-update` skill:
-
-```
-/ic:cr-context-update
-```
-
-This will:
-- Run `git diff {last-hash}..HEAD --name-only`
-- Identify affected context sections
-- Update only changed parts
-- Update `last-context-hash`
-
-### Phase 3: Change Capture
-
-**If `--idea <slug>` was given:** read `<project-root>/docs/features/{{slug}}/design.md` if it exists. Its "Problem", "Approach Chosen", "Key Decisions" and "Existing code reused" sections supply the summary and motivation, so confirm them with the user in one message instead of re-asking, then go straight to classifying the type. Otherwise read `idea.md` and use its one-line summary and notes as the description. If there's no `docs/features/{{slug}}/` but `~/.local/claude/@intellect-collective/ideas/{{slug}}/` exists, it's an idea in the user's personal inbox: offer to move that folder into `<project-root>/docs/features/{{slug}}/` (as `/ic:ideate` promotes ideas) and continue from there; if they decline, fall back to starting new. If neither exists anywhere, say so and ask as below. Use `{{slug}}` as the CRD's slug so the CRD sits next to its idea, and as soon as you start, if `idea.md` exists, set the idea's `status` (the `status:` line in its frontmatter, or the `**Status**:` bullet in an older file) and bump its `updated` date if it has one to `in-crd`.
-
-**Otherwise,** if the user provided description text, use it. If not, ask:
-
-*"What change would you like to make to this project? Describe the feature, modification, or refactor you have in mind."*
-
-After they respond, classify the change type:
+**Classify the type:**
 
 | Type | Indicators |
 |------|------------|
@@ -130,82 +59,46 @@ After they respond, classify the change type:
 | `feature-remove` | "remove", "delete", "deprecate", "drop" |
 | `refactor` | "refactor", "restructure", "reorganize", "rename" |
 
-Confirm the type with the user:
+Only ask the user to confirm the type when the wording is ambiguous (mixed indicators, or none). Otherwise state it in your next message ("Treating this as a **feature-modify**…"), where they can correct it.
 
-*"This sounds like a **{type}** change. Is that correct?"*
+**Ask what `PROJECT.md` can't answer:**
 
-Ask clarifying questions based on PROJECT.md context:
+- `feature-add`: which existing feature or component it relates to.
+- `feature-modify` and `feature-remove`: which feature in `PROJECT.md` it's about.
+- `refactor`: the goal of the refactor.
 
-- For `feature-add`: "Which existing feature or component is this related to?"
-- For `feature-modify`: "Which feature in PROJECT.md are you modifying?"
-- For `feature-remove`: "Which feature from PROJECT.md should be removed?"
-- For `refactor`: "What's the goal of this refactor?"
+**Capture:**
 
-Capture:
-- Change summary (1-2 sentences)
-- Motivation (why is this needed?)
-- Priority level (must-have, should-have, could-have)
+- a summary (1–2 sentences);
+- the motivation (why it's needed);
+- the priority (must-have, should-have or could-have).
 
-### Phase 4: Impact Analysis
+## 3. Impact analysis
 
-Invoke the `/ic:cr-impact-analysis` skill:
+Follow `impact.md` and show the result. Ask: *"Does this impact analysis look right? Should we include or exclude any files?"*
 
-```
-/ic:cr-impact-analysis --type {change_type} --description "{change_description}"
-```
+If the scope is **Large** and spans several unrelated features, or the conversation shows the change still needs its "why" or its users worked out, it isn't one change. Say so, and offer either to switch to `/ic:prd` (passing the description, or `--idea {{slug}}`) or to split it into several CRDs. Don't silently write an oversized CRD. A change that is Large only because of a breaking change can stay one CRD, but the breaking change must be covered by a requirement.
 
-Present the impact analysis to the user:
+## 4. Requirements
 
-```
-## Impact Analysis
+Every type needs requirements, because each one becomes a story in `/ic:ralph-prep` or a checklist in an issue. Draft them from everything gathered so far, then have the user confirm or edit them. Don't make the user dictate them.
 
-**Files to Modify:**
-- src/components/SettingsModal.tsx
-- src/api/settings.py
+| Type | Requirements cover |
+|---|---|
+| `feature-add` | the new behaviour, piece by piece |
+| `feature-modify` | the behaviour that changes, and what must stay the same |
+| `feature-remove` | what goes (code, routes, schema, config, docs); what must keep working; how each consumer from the impact analysis migrates or is told; data cleanup or migration, if any |
+| `refactor` | the end state (structure, names, boundaries); that behaviour doesn't change; that existing tests pass unchanged, unless the refactor moves them |
 
-**Files to Create:**
-- src/hooks/useTheme.ts
+Give each requirement a priority: must-have, should-have or could-have. Each breaking change from the impact analysis needs a requirement that handles it.
 
-**Affected Features:**
-- settings (User Settings)
+**Acceptance criteria.** Draft at least one criterion, in given/when/then form, for every must-have requirement, and for the others where they're cheap to state. Base them on the requirements and the impact analysis: concrete inputs, observable results, named endpoints or files. Show them with the requirements, and let the user confirm or edit them.
 
-**Breaking Changes:** None
+**TBD items.** If the user wants to leave something open (a requirement, a criterion, a decision), record it in `<tbd>` rather than skipping it. The CRD is `draft` while `<tbd>` has items, and `ready` once it's empty.
 
-**Scope:** Small (3 files)
-**Confidence:** High
-```
+## 5. Write the CRD
 
-Ask: *"Does this impact analysis look correct? Should we include or exclude any files?"*
-
-If the analysis comes back **Large** and spans several unrelated features, or the conversation shows the change still needs its "why" or its users worked out, it isn't one change. Say so and offer to switch to `/ic:prd` (passing the description, or `--idea {{slug}}`), or to split it into several CRDs. Don't silently write an oversized CRD.
-
-### Phase 5: Requirements Capture
-
-For each requirement, ask the user to specify details.
-
-For `feature-add` and `feature-modify`:
-
-*"What are the specific requirements for this change? Let's list them:"*
-
-Capture requirements with priorities:
-- must-have (required for completion)
-- should-have (important but not blocking)
-- could-have (nice to have)
-
-For each requirement, optionally capture acceptance criteria:
-
-*"Should we define acceptance criteria for this now, or mark it for later?"*
-
-If now:
-```
-Given: [context]
-When: [action]
-Then: [expected result]
-```
-
-### Phase 6: CRD Generation
-
-Create the CRD document at `<project-root>/docs/features/{{slug}}/cr.md`:
+Write `docs/features/{{slug}}/cr.md`:
 
 ```xml
 <crd>
@@ -213,20 +106,22 @@ Create the CRD document at `<project-root>/docs/features/{{slug}}/cr.md`:
     <name>{{Change Name}}</name>
     <slug>{{change-slug}}</slug>
     <type>{{feature-add|feature-modify|feature-remove|refactor}}</type>
+    <priority>{{must-have|should-have|could-have}}</priority>
     <created>{{YYYY-MM-DD}}</created>
-    <status>ready</status>
+    <status>{{draft|ready}}</status>
   </meta>
 
   <implementation>
     <status>not-started</status>
     <ralph-branch></ralph-branch>
     <pr-url></pr-url>
+    <issues></issues>
     <completed></completed>
   </implementation>
 
   <context>
     <project-ref>PROJECT.md</project-ref>
-    <prd-ref>{{<project-root>/docs/features/{{slug}}/prd.md if exists}}</prd-ref>
+    <prd-ref>{{docs/features/{{slug}}/prd.md, if it exists}}</prd-ref>
     <related-features>
       <feature-ref id="{{feature-id}}">{{Feature name (relationship)}}</feature-ref>
     </related-features>
@@ -241,69 +136,69 @@ Create the CRD document at `<project-root>/docs/features/{{slug}}/cr.md`:
     <affected-files>
       <file action="modify">{{file path}}</file>
       <file action="create">{{file path}}</file>
+      <file action="delete">{{file path}}</file>
     </affected-files>
     <affected-features>
       <feature id="{{id}}">{{Description of impact}}</feature>
     </affected-features>
-    <breaking-changes>{{none or description}}</breaking-changes>
+    <breaking-changes>{{none, or each change with its consumers}}</breaking-changes>
+    <scope>{{Small|Medium|Large}}</scope>
+    <confidence>{{High|Medium|Low}}</confidence>
   </impact-analysis>
 
   <requirements>
-    <requirement id="1" priority="must-have">
-      {{Specific requirement}}
-    </requirement>
+    <requirement id="1" priority="must-have">{{Specific requirement}}</requirement>
   </requirements>
 
   <acceptance-criteria>
-    <criterion id="1">
+    <criterion id="1" requirement="1">
       <given>{{Context}}</given>
       <when>{{Action}}</when>
       <then>{{Expected result}}</then>
     </criterion>
   </acceptance-criteria>
+
+  <tbd>
+    <item>{{Anything left open; remove the block when there's nothing}}</item>
+  </tbd>
 </crd>
 ```
 
-`<implementation>` tracks whether this CRD has been handed off for execution — it stays `not-started` until `/ic:ralph-prep` converts it (which flips it to `in-progress` and fills in `<ralph-branch>`); `bin/ralph.sh` flips it to `complete` and fills `<pr-url>`/`<completed>` once every story passes. Never set anything but `not-started` here yourself.
+**The `<implementation>` block** tracks handoff, not the document.
 
-### Phase 7: Interactive Review
+- **What you set:** `not-started` only, plus `<issues>` and the status `filed` if you file issues (step 7).
+- **What other tools set:**
+  - `/ic:ralph-prep` sets `in-progress` and fills `<ralph-branch>`;
+  - `bin/ralph.sh` sets `complete` and fills `<pr-url>` and `<completed>`.
 
-Present a summary:
+## 6. Review
 
-*"Let me summarize the Change Request Document:"*
+Summarize the CRD (type, priority, scope, requirements, criteria, open TBD items) and ask: *"Would you like to revise anything?"* Make the revisions, and keep `<meta><status>` in step with `<tbd>`.
 
-Show key sections. Ask: *"Would you like to revise anything?"*
+## 7. Hand off
 
-If yes, make revisions interactively.
+1. **Confirm** the file path, and any open TBD items.
+2. **If it's `draft`,** say the open items should be settled first. Offer to settle them now, or later with `/ic:crd --resume {{slug}}`.
+3. **If it's `ready`, offer the routes that apply**, with AskUserQuestion:
+   - **Ralph** (default): `/ic:ralph-prep docs/features/{{slug}}/cr.md` writes `prd.json`. Then run `bin/ralph.sh`, or implement the stories in this session.
+   - **File as GitHub issues for `/ic:factory`**: only when the repo has a `.claude/tickets.json` and a GitHub remote.
+   - **Stop here.**
 
-### Phase 8: Completion
+**Filing issues.** This creates something on GitHub, so show the drafted issue text and ask before filing anything.
 
-After writing the CRD file:
+- **How many issues:** one, or one per independent group of requirements when the CRD is Medium or Large and the groups don't depend on each other. Each issue must be implementable on its own.
+- **What each issue body holds:**
+  - the summary and motivation;
+  - its requirements;
+  - its acceptance criteria as `- [ ]` items (given/when/then on one line each);
+  - an `## Affected files` section listing its paths, which `/ic:triage` uses to spot overlaps;
+  - `Depends on #N` lines between issues that need them;
+  - a link to `docs/features/{{slug}}/cr.md`.
+- **Labels:** carry over any the config's eligibility rules need, such as a ready label or a priority label mapped from the CRD's priority.
+- **After filing:** record the issue links in `<implementation><issues>` (one `<issue>` element each) and set `<implementation><status>` to `filed`. Tell the user to run `/ic:triage` or `/ic:factory <numbers>`.
 
-1. Confirm file path
-2. Note if any requirements are TBD
-3. Explain next steps
+## Tone & style
 
-*"Your CRD has been saved to `<project-root>/docs/features/{{slug}}/cr.md`.*
-
-*To break it into implementation-ready stories, run:*
-```
-/ic:ralph-prep <project-root>/docs/features/{{slug}}/cr.md
-```
-
-*That writes `prd.json` for Ralph. Run it autonomously with `bin/ralph.sh`, or implement the stories directly in this session.*
-*"*
-
-## Tone & Style
-
-- **Focused**: CRDs are for specific changes, not full product specs
-- **Context-aware**: Reference PROJECT.md context throughout
-- **Efficient**: Don't repeat information already in PROJECT.md
-- **Developer-focused**: Include file paths, API details, technical specifics
-
-## Error Handling
-
-| Error | Response |
-|-------|----------|
-| Not a git repo | "This directory isn't a git repository. CRD requires git for context tracking — run `git init` first, or `cd` into the project you want to change." |
-| PROJECT.md parse error | "Failed to parse PROJECT.md. Would you like to regenerate it?" |
+- **Focused:** CRDs are for specific changes, not full product specs.
+- **Context-aware:** refer to `PROJECT.md` throughout, and don't repeat what it already says.
+- **Developer-focused:** include file paths, API details and technical specifics.

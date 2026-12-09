@@ -52,18 +52,15 @@ Skills that need to know who you are keep their config in `~/.local/claude/@inte
 `prd` and `crd` answer different questions. **prd** is product-level: *what should we build, for whom, and why* — a new product or an initiative with its own problem, users and several features. **crd** is code-level: *what exactly changes in this codebase* — one addition, modification, removal or refactor, mapped against the existing code. Each one offers to hand off to the other when a request turns out to be the wrong shape.
 
 3. **prd** — Turns an idea or `design.md` into a full Product Requirements Document: problem/users, tech stack, MoSCoW features, dependencies, acceptance criteria. Writes `<project-root>/docs/features/{{slug}}/prd.md`.
-4. **crd** — Scopes one change to the current codebase as a Change Request Document, grounded in `PROJECT.md` and an impact analysis. Accepts `--idea <slug>` to start from a `design.md`/`idea.md`. Writes `<project-root>/docs/features/{{slug}}/cr.md`. The other three are invoked by `crd` automatically and can also be run standalone:
-5. **cr-investigate** — First-run only: maps the codebase (stack, architecture, features, APIs, schemas) into `PROJECT.md`. Called by `crd` when no `PROJECT.md` exists.
-6. **cr-context-update** — Refreshes a stale `PROJECT.md` by diffing since its last recorded commit, instead of re-investigating from scratch. Called by `crd` when `PROJECT.md` is behind `HEAD`.
-7. **cr-impact-analysis** — Given a change type and description, estimates blast radius: files touched, affected features, breaking changes, scope, confidence. Called by `crd` after the change is captured.
+4. **crd** — Scopes one change to the current codebase as a Change Request Document: type, priority, an impact analysis (files, features, breaking changes; Small/Medium/Large scope), requirements for every change type including removals and refactors, and acceptance criteria Claude drafts for you to confirm. Open questions go in a `<tbd>` list that keeps the CRD `draft` until settled (`--resume <slug>`). It keeps a `PROJECT.md` map of the codebase at the project root, built with parallel subagents and refreshed from git history (`--context` refreshes it on its own, `--context rebuild` starts over). Accepts `--idea <slug>` to start from a `design.md`/`idea.md`. Writes `<project-root>/docs/features/{{slug}}/cr.md`, then hands off to Ralph (`ralph-prep`), or files GitHub issues for `/ic:factory` in repos with a `.claude/tickets.json`.
 
 ### Execution — `plugins/ic/skills/execution/`
 
 A finished `prd.md` or `cr.md` can be handed to Ralph, a simple autonomous-agent loop, to actually build it.
 
-8. **ralph-prep** — Converts a `prd.md`/`cr.md` into `prd.json` (Ralph's task list): small, dependency-ordered, independently-verifiable user stories, each ending with the project's own quality checks (named by their real commands). Also stamps the source doc's `<implementation>` block `in-progress` and points `prd.json`'s `sourceDoc` back at it, so progress can be tracked.
-9. **bin/ralph.sh** — Not a skill; a shell script that runs Ralph in a loop (`bin/RALPH.md` is its prompt). Each iteration is a fresh agent instance that picks the next `passes: false` story, implements it, and commits it (code, `prd.json` and `progress.txt` as one commit). The script enforces that: after every iteration it requires a `feat: <story id> - ...` commit, signed if `commit.gpgsign` is on, and a clean tree, and it exits otherwise; with signing on it also test-signs once at startup. On completion it closes the loop: flips the source doc's `<implementation>` to `complete`, marks a sibling `idea.md` `shipped`, and (unless `RALPH_SKIP_PR=1`) pushes the branch and opens a PR.
-10. **factory** — Implements, reviews and merges the given tickets autonomously (`/ic:factory 190 204`) via the `ic:factory-workflow` workflow: one pipeline per ticket, each in its own worktree (implement → one adversarial reviewer per lens → fix → wait for CI, re-fixing on failure → verdict → serialised merge → cleanup, or a `needs-human` label). Any number of tickets can go in one run. They start in order, and at most `concurrency.localChecks` (default 2) agents run local installs, tests or git hooks at once. Reviews, CI waits and merges run alongside them. User-invoked only, since it merges. Everything repo-specific comes from a committed `.claude/tickets.json` in the target repo: commands, conventions, worktree layout, worktree hooks (e.g. dropping a per-worktree test database before removal), the board (a GitHub Project, the repo's own board script, or none), eligibility rules, review lenses, escalation rules (matched in workflow code, not by an agent), merge method or label-only mode, models, and the local-checks cap (`--local-checks N` overrides it per run). The repo and default branch are looked up. With no config it drafts one and stops. Reference: `plugins/ic/skills/execution/factory/config.md`; example: `tickets.example.json` next to it.
+5. **ralph-prep** — Converts a `prd.md`/`cr.md` into `prd.json` (Ralph's task list): small, dependency-ordered, independently-verifiable user stories, each ending with the project's own quality checks (named by their real commands). Also stamps the source doc's `<implementation>` block `in-progress` and points `prd.json`'s `sourceDoc` back at it, so progress can be tracked.
+6. **bin/ralph.sh** — Not a skill; a shell script that runs Ralph in a loop (`bin/RALPH.md` is its prompt). Each iteration is a fresh agent instance that picks the next `passes: false` story, implements it, and commits it (code, `prd.json` and `progress.txt` as one commit). The script enforces that: after every iteration it requires a `feat: <story id> - ...` commit, signed if `commit.gpgsign` is on, and a clean tree, and it exits otherwise; with signing on it also test-signs once at startup. On completion it closes the loop: flips the source doc's `<implementation>` to `complete`, marks a sibling `idea.md` `shipped`, and (unless `RALPH_SKIP_PR=1`) pushes the branch and opens a PR.
+7. **factory** — Implements, reviews and merges the given tickets autonomously (`/ic:factory 190 204`) via the `ic:factory-workflow` workflow: one pipeline per ticket, each in its own worktree (implement → one adversarial reviewer per lens → fix → wait for CI, re-fixing on failure → verdict → serialised merge → cleanup, or a `needs-human` label). Any number of tickets can go in one run. They start in order, and at most `concurrency.localChecks` (default 2) agents run local installs, tests or git hooks at once. Reviews, CI waits and merges run alongside them. User-invoked only, since it merges. Everything repo-specific comes from a committed `.claude/tickets.json` in the target repo: commands, conventions, worktree layout, worktree hooks (e.g. dropping a per-worktree test database before removal), the board (a GitHub Project, the repo's own board script, or none), eligibility rules, review lenses, escalation rules (matched in workflow code, not by an agent), merge method or label-only mode, models, and the local-checks cap (`--local-checks N` overrides it per run). The repo and default branch are looked up. With no config it drafts one and stops. Reference: `plugins/ic/skills/execution/factory/config.md`; example: `tickets.example.json` next to it.
 
 ### Operations — `plugins/ic/skills/operations/`
 
@@ -101,14 +98,13 @@ Idea:
                        └─ new product / initiative       → prd
 
 Change to existing code:
-  crd ─┬─ (no PROJECT.md)      → cr-investigate      ─┐
-       ├─ (stale PROJECT.md)   → cr-context-update   ─┼→ cr-impact-analysis → cr.md ─┐
-       └─ (current PROJECT.md) ────────────────────────┘                              │
-                                                                                      │
-New product / initiative:                                                             │
-  prd → prd.md ───────────────────────────────────────────────────────────────────────┤
-                                                                                      ▼
-                                                  ralph-prep → prd.json → bin/ralph.sh → PR
+  crd (builds/refreshes PROJECT.md, impact analysis) → cr.md ─┬──────────────────────────┐
+                                                              └→ GitHub issues → factory │
+                                                                  → merged PRs           │
+New product / initiative:                                                                │
+  prd → prd.md ──────────────────────────────────────────────────────────────────────────┤
+                                                                                         ▼
+                                                     ralph-prep → prd.json → bin/ralph.sh → PR
 
 Tickets on a project board:
   triage → factory → merged PRs
