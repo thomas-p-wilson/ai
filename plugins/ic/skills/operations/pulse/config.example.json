@@ -15,18 +15,9 @@
       "managementZone": "prod"
     }
   },
-  "roster": [
-    {
-      "name": "Alex Kim",
-      "github": "akim",
-      "onboarding": "complete"
-    },
-    {
-      "name": "Sam Lee",
-      "github": "slee",
-      "onboarding": "invited"
-    }
-  ],
+  "qa": {
+    "readyLabel": "ready-for-qa"
+  },
   "prefs": {
     "timezone": "America/Los_Angeles"
   }
