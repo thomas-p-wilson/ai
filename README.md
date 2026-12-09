@@ -45,7 +45,7 @@ Skills that need to know who you are keep their config in `~/.local/claude/@inte
 ### Discovery — `plugins/ic/skills/discovery/`
 
 1. **ideate** — Zero-friction capture of any idea you're not ready to work on yet, one per file: `<project-root>/docs/features/{{slug}}/idea.md` for ideas about the current repo, or a personal inbox at `~/.local/claude/@intellect-collective/ideas/{{slug}}/idea.md` for ideas with no project yet. Checks for duplicates, lists both places, promotes inbox ideas into a project, and shelves them. Each later skill (`brainstorm`, `prd`/`crd --idea`, Ralph) sets the idea's status itself when it starts on it.
-2. **brainstorm** — Explores one idea (from `ideate`, or raised fresh) until it resolves into a chosen approach. Adaptive depth: Quick (clear ideas), Deep (ambiguous/complex), Grill (stress-test an already-formed plan). Writes `design.md`, then routes to `crd` or `prd`.
+2. **brainstorm** — Explores one idea (from `ideate`, or raised fresh) until it resolves into a chosen approach, grounded in the code (via `PROJECT.md` when there is one). Adaptive depth: Quick (clear ideas), Deep (ambiguous/complex), Grill (stress-test a formed plan, or an existing CRD/PRD, whose gaps go into its TBD list). Asks multiple-choice questions as clickable options, and only as many as change the answer. Writes `design.md`, then starts `crd` or `prd` for you, or shelves the idea if it isn't worth building.
 
 ### Specification — `plugins/ic/skills/specification/`
 

@@ -45,7 +45,7 @@ One table: everything sitting in `<project-root>/docs/features/*`, at whatever s
 
 These items are finished, so they're left out unless `--all` is given:
 
-- ideas whose status is `shipped` or `shelved`;
+- ideas whose status is `shipped` or `shelved`, and designs whose `idea.md` is `shelved` (a brainstorm that concluded "don't build this");
 - CRDs and PRDs whose PR has merged;
 - CRDs and PRDs with `<implementation><status>complete` and no `<pr-url>` (Ralph ran with `RALPH_SKIP_PR=1`);
 - CRDs and PRDs filed as issues whose issues are all closed.
