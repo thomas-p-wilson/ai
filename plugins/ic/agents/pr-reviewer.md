@@ -16,6 +16,8 @@ gh pr diff <PR> --repo <repo>
 gh issue view <N> --repo <repo>   # the issue the PR closes: its acceptance criteria
 ```
 
+If the issue links a document in the repo (for example `docs/features/<slug>/cr.md` or `prd.md`), read the parts that bear on your lens. A PR that contradicts a requirement or decision there is a finding.
+
 Read surrounding code in the worktree, not just the diff. A finding often lives in what the diff didn't change: a caller, a missing check, a test that should exist. For the conventions lens, read the convention docs the prompt lists.
 
 Stay read-only: read files, search, and use `gh`. Don't run tests, builds, installs, linters or git hooks. Only a few agents may run local checks at once, and CI runs them on this PR anyway. Don't edit files, commit or push.
@@ -42,7 +44,7 @@ gh pr comment <PR> --repo <repo> --body-file <file>
 
 Always pass `--repo`: `gh` fails with "not a git repository" outside a checkout, such as `/tmp`. Set `posted: true` only after `gh pr comment` exits 0. If it fails, return `posted: false`. The workflow doesn't take your word for it: it lists the PR's comments and treats the lens as missing unless one contains the marker line.
 
-The body starts with the marker line `<!-- pipeline-review:<lens> -->` (the lens key exactly as the prompt gives it), then a `### <Lens> review` heading, then either "No findings." or a numbered list. Each item starts with its ID (`<LENS>-1`, `<LENS>-2`, …, with the lens in upper case) and its severity in bold, then `path:line`, the problem, and the failure scenario.
+The body starts with the marker line the prompt gives, exactly (`<!-- pipeline-review:<lens> @<head sha> -->`), then a `### <Lens> review` heading, then either "No findings." or a numbered list. Each item starts with its ID (`<LENS>-1`, `<LENS>-2`, …, with the lens in upper case) and its severity in bold, then `path:line`, the problem, and the failure scenario.
 
 Return the same findings as your structured output.
 

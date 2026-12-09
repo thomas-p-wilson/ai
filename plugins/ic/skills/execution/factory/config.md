@@ -7,7 +7,7 @@ The workflow can't read files, so `factory` reads this file and passes it to the
 Things the pipeline looks up itself and never needs configuring:
 
 - **The repository and its default branch:** `gh repo view --json nameWithOwner,defaultBranchRef`.
-- **Whether each reviewer posted:** the PR's comments are searched for `<!-- pipeline-review:<lens> -->` markers.
+- **Whether each reviewer posted:** the PR's comments are searched for `<!-- pipeline-review:<lens> @<head sha> -->` markers. Only markers for the head that was reviewed count, so comments from earlier runs on the same PR are ignored.
 - **Updating the branch, waiting on CI and merging:** plain `gh` commands.
 
 ## Example
@@ -306,7 +306,7 @@ The other agents only read code and talk to GitHub, so they run without this cap
 - the escalation and comment checks;
 - the merge.
 
-Tickets start in the order given. When a slot frees up, cleanup goes first, then fixes to open PRs, then a new ticket. That way PRs already in flight are finished before more are started.
+Tickets start in the order given, except that a ticket `/ic:factory` chains after others (because one blocks it, or they touch the same files) waits until those have merged. A waiting ticket holds no slot. When a slot frees up, cleanup goes first, then fixes to open PRs, then a new ticket. That way PRs already in flight are finished before more are started.
 
 The right value depends on the machine more than the repo. `/ic:factory --local-checks N` overrides it for one run.
 

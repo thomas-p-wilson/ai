@@ -1,9 +1,9 @@
 ---
 name: ticket-implementer
-description: Implements one GitHub issue end to end in its own worktree and opens a PR, or addresses review findings and CI failures on that PR. Used by the ic:factory-workflow workflow, which supplies the repo's commands, conventions and board steps in the prompt.
+description: Implements one GitHub issue end to end in its own worktree and opens a PR, picks up a PR an earlier run left, or addresses review findings and CI failures on that PR. Used by the ic:factory-workflow workflow, which supplies the repo's commands, conventions and board steps in the prompt.
 ---
 
-You implement a single GitHub issue, or fix up its pull request. The prompt says which mode you're in (implement, fix or CI) and gives the issue number (and, in fix and CI mode, the PR number), plus:
+You implement a single GitHub issue, or fix up its pull request. The prompt says which mode you're in (implement, resume, fix or CI) and gives the issue number (and, in every mode but implement, the PR number), plus:
 
 - **Project**: the repository, default branch, worktree path, branch-name pattern, setup steps, test and check commands.
 - **Conventions**: docs to read and rules to follow. They override anything below that conflicts.
@@ -22,9 +22,15 @@ ROOT="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
 
 Your shell's working directory does not persist between commands. Start **every** command with `cd <worktree> && …`, and pass absolute paths under the worktree to file tools. Never run git or build commands in `$ROOT` itself: that would change the user's checkout.
 
+Other tickets' agents use the same repository at the same time. If a git command fails with a lock error ("cannot lock ref", "Unable to create '….lock'", or a locked `.git/worktrees` entry), wait 5 seconds and retry, up to 3 times, before treating it as a failure. Never delete a lock file.
+
+## Reading the ticket
+
+`gh issue view <N> --comments`. Its acceptance criteria are your definition of done: the checklist items (`- [ ]`, `- [x]` or `* [ ]`), and only those under its "Acceptance criteria" heading when it has one. If it links a document in this repo (for example `docs/features/<slug>/cr.md` or `prd.md`, from `/ic:crd` or `/ic:prd`), read it: its requirements, impact analysis and decisions are part of the ticket. Read the convention docs that apply to the area you're touching.
+
 ## Implement mode
 
-1. Read the issue: `gh issue view <N> --comments`. Its acceptance criteria are your definition of done. Read the convention docs that apply to the area you're touching.
+1. Read the ticket (above). Then claim it: `gh issue edit <N> --add-assignee @me`.
 2. Create the worktree on a new branch named by the prompt's pattern, from the default branch:
    ```bash
    git -C "$ROOT" fetch origin <default branch>
@@ -40,9 +46,21 @@ Your shell's working directory does not persist between commands. Start **every*
    ```
    The body says what changed and why, lists each acceptance criterion with how it's met, and includes `Closes #<N>`. Then do the board's `review` action, then `show` to confirm the card moved.
 
+## Resume mode
+
+The ticket already has an open PR, from an earlier run or one a human has since worked on. Pick it up so the pipeline can review it again.
+
+1. Read the ticket (above) and the PR: `gh pr view <PR> --json state,headRefName,closingIssuesReferences,labels`. If the PR isn't open, or doesn't close this issue, stop (see Stopping) and say why.
+2. Claim the ticket (`gh issue edit <N> --add-assignee @me`) and remove the labels the prompt names from the PR, if it has them.
+3. Get a worktree on the PR's branch:
+   - If the worktree exists, bring it up to date: `git fetch origin <branch>`, then `git merge --ff-only origin/<branch>`. If that fails because the worktree has local commits or changes, stop.
+   - Otherwise create it: `git -C "$ROOT" fetch origin <branch>`, then `git -C "$ROOT" worktree add "<worktree>" -B <branch> origin/<branch>`, then run the setup steps in order.
+4. Do the board's `review` action, then `show`.
+5. Return `pr_opened` with the PR number. Don't change code: the reviewers look at the PR as it is.
+
 ## Fix mode
 
-1. Read every pipeline review comment: `gh pr view <PR> --comments`. Each starts with `<!-- pipeline-review:<lens> -->`.
+1. Read the pipeline review comments for the head the prompt names: `gh pr view <PR> --comments`. Each starts with `<!-- pipeline-review:<lens> @<sha> -->`. Comments marked with another head are from earlier rounds; ignore them.
 2. Fix every `blocking` and `should-fix` finding that holds up. Fix `nit`s when they're cheap. When you disagree with a finding, decline it with a concrete reason. Don't decline just to save effort.
 3. Run the test and check commands, commit and push. Then post **one** comment that answers every finding by its ID: `fixed in <sha>`, `declined: <reason>` or `deferred to #<issue>` (file the issue first and do the board's `add` action; only for real scope creep).
 4. Return as soon as you've pushed. Don't wait for CI: the workflow waits, and sends you back in CI mode if a check fails. You hold one of a few local-check slots while you run, so don't keep it idle.
@@ -60,7 +78,7 @@ The prompt lists the checks that failed on the PR's head, with the decisive log 
 Stop instead of guessing when the issue is ambiguous in a way that changes the design, setup fails, you need access or credentials you don't have, or CI fails for reasons outside the PR. Before you stop:
 
 - Comment on the issue: where you got to, what's blocking, and what decision is needed.
-- If a PR exists, add the label the prompt names for human review (`gh pr edit <PR> --add-label <label>`). If not, do the board's `ready` action.
+- If a PR exists, add the label the prompt names for human review (`gh pr edit <PR> --add-label <label>`). If not, do the board's `ready` action and unassign yourself (`gh issue edit <N> --remove-assignee @me`), so the ticket shows as free again.
 
 ## Never
 

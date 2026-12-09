@@ -28,7 +28,7 @@ If it's missing, carry on with the defaults: no board, every open issue is a can
 `/ic:factory` starts tickets in the order it's given and runs two at a time by default, so the order matters.
 
 1. **Order** the eligible tickets by priority, then by how many issues they fully unblock (most first), then by number.
-2. **Build the recommended batch** by walking that order and taking each ticket that doesn't overlap a ticket already taken or an open PR. Stop at 5 tickets.
+2. **Build the recommended batch** by walking that order and taking each ticket that doesn't overlap a ticket already taken or an open PR. Stop at 5 tickets. Then add, after them, any ticket in Ready whose only failed rule is a blocker that the batch fully unblocks: `/ic:factory` starts it once its blockers merge.
 3. **Leave out of the batch, and say why:**
    - tickets that overlap one already in it ("waits for #12: both touch `src/api/users.ts`");
    - tickets that overlap an open PR ("waits for PR #88").
@@ -44,7 +44,7 @@ Keep it scannable:
    - "#A and #B both touch `path`. Run them one after the other.";
    - "#A touches `path`, which open PR #88 changes. Wait for it to merge.";
    - "#A, #B have no Affected files section, so overlaps can't be checked."
-3. **In Ready but not eligible**: `#N`, title, reasons. The reasons say what to fix (add a checklist, finish a blocker, pick the sub-issues).
+3. **In Ready but not eligible**: `#N`, title, reasons. The reasons say what to fix (add a checklist, finish a blocker, pick the sub-issues). When the only reason is an open PR that a factory run left (it carries `merge.humanLabel` or `merge.readyLabel`), say `/ic:factory <N>` picks it up again once a human has dealt with it.
 4. **Could be moved to Ready**: the count, and up to the first 10 `triageCandidates` by number and title. Moving them is the user's call: on a `github-project` board they move the card, and on a `commands` board they run the `ready` command. Don't offer to do it unless they ask you to triage.
 5. **Truncation**, if the board listing hit its limit.
 

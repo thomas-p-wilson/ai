@@ -2,9 +2,9 @@ export const meta = {
   name: 'factory-workflow',
   description: 'Implement, review, fix and merge (or escalate) each chosen ticket, one pipeline per ticket, driven by the repo\'s .claude/tickets.json',
   whenToUse:
-    'Started by /ic:factory with args = { tickets: [12, 34], config: <.claude/tickets.json contents>, repo: { name: "owner/repo", defaultBranch: "main" }, concurrency?: { localChecks: 2 } }',
+    'Started by /ic:factory with args = { tickets: [12, 34], config: <.claude/tickets.json contents>, repo: { name: "owner/repo", defaultBranch: "main" }, concurrency?: { localChecks: 2 }, after?: { "34": [12] }, resume?: { "12": 88 } }',
   phases: [
-    { title: 'Implement', detail: 'worktree, branch, code, tests, PR (at most concurrency.localChecks at once, in ticket order)' },
+    { title: 'Implement', detail: 'claim, worktree, branch, code, tests, PR, or pick up an existing PR (at most concurrency.localChecks at once, in ticket order, after the tickets each waits for have merged)' },
     { title: 'Review', detail: 'one adversarial reviewer per lens, posting to the PR' },
     { title: 'Fix', detail: 'address findings and push (local checks), wait for CI, repeat on failure' },
     { title: 'Verdict', detail: 'CI, findings, acceptance criteria, escalation rules' },
@@ -29,6 +29,63 @@ const BASE = args?.repo?.defaultBranch
 if (typeof REPO !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(REPO) || typeof BASE !== 'string' || !BASE) {
   throw new Error('factory-workflow needs args.repo = { name: "owner/repo", defaultBranch: "<branch>" } (from gh repo view --json nameWithOwner,defaultBranchRef)')
 }
+if (new Set(tickets).size !== tickets.length) throw new Error(`factory-workflow: a ticket is listed twice in ${JSON.stringify(tickets)}`)
+
+/**
+ * args.after = { "<ticket>": [<tickets in this run it waits for>] }: a ticket starts only once those have merged.
+ * args.resume = { "<ticket>": <open PR number> }: the ticket already has a PR, so the pipeline starts at review.
+ */
+function resolveRunArgs() {
+  const errors = []
+  const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v)
+  const inRun = k => tickets.includes(Number(k))
+  const after = {}
+  if (args?.after != null) {
+    if (!isObj(args.after)) errors.push('after must be an object of { "<ticket>": [<tickets>] }')
+    else {
+      for (const [k, v] of Object.entries(args.after)) {
+        const n = Number(k)
+        if (!inRun(k)) errors.push(`after: #${k} isn't a ticket in this run`)
+        else if (!Array.isArray(v) || v.some(x => !Number.isInteger(Number(x)))) errors.push(`after.${k} must be an array of ticket numbers`)
+        else {
+          const deps = [...new Set(v.map(Number))]
+          for (const d of deps) {
+            if (d === n) errors.push(`after: #${n} can't wait for itself`)
+            else if (!tickets.includes(d)) errors.push(`after: #${n} waits for #${d}, which isn't in this run`)
+          }
+          after[n] = deps.filter(d => d !== n && tickets.includes(d))
+        }
+      }
+      // Reject cycles: they would wait forever.
+      const state = {}
+      const visit = (n, path) => {
+        if (state[n] === 'done') return
+        if (state[n] === 'visiting') {
+          errors.push(`after: tickets wait for each other in a loop: ${[...path, n].map(t => `#${t}`).join(' → ')}`)
+          return
+        }
+        state[n] = 'visiting'
+        for (const d of after[n] ?? []) visit(d, [...path, n])
+        state[n] = 'done'
+      }
+      for (const n of tickets) visit(n, [])
+    }
+  }
+  const resume = {}
+  if (args?.resume != null) {
+    if (!isObj(args.resume)) errors.push('resume must be an object of { "<ticket>": <PR number> }')
+    else {
+      for (const [k, v] of Object.entries(args.resume)) {
+        if (!inRun(k)) errors.push(`resume: #${k} isn't a ticket in this run`)
+        else if (!Number.isInteger(v) || v <= 0) errors.push(`resume.${k} must be a PR number`)
+        else resume[Number(k)] = v
+      }
+    }
+  }
+  if (errors.length > 0) throw new Error(`factory-workflow args are invalid:\n- ${[...new Set(errors)].join('\n- ')}`)
+  return { after, resume }
+}
+const { after: AFTER, resume: RESUME } = resolveRunArgs()
 
 const DEFAULT_LENSES = [
   {
@@ -376,7 +433,7 @@ const RATE_LIMITED = {
 const IMPLEMENT_SCHEMA = {
   type: 'object',
   properties: {
-    outcome: { type: 'string', enum: ['pr_opened', 'stopped'] },
+    outcome: { type: 'string', enum: ['pr_opened', 'stopped'], description: 'pr_opened also covers a picked-up PR in resume mode' },
     pr: { type: ['integer', 'null'], description: 'PR number, when one was opened' },
     branch: { type: ['string', 'null'] },
     summary: { type: 'string', description: 'What was done, or where and why it stopped' },
@@ -404,6 +461,16 @@ const REVIEW_SCHEMA = {
     },
   },
   required: ['posted', 'findings'],
+}
+
+const HEAD_SCHEMA = {
+  type: 'object',
+  properties: {
+    sha: { type: 'string', description: "The PR's head commit SHA, verbatim (40 hex characters)" },
+    state: { type: 'string', description: 'The PR state, verbatim (open or closed)' },
+    rateLimited: RATE_LIMITED,
+  },
+  required: ['sha', 'state'],
 }
 
 const MARKERS_SCHEMA = {
@@ -542,8 +609,8 @@ async function withRetry(prompt, opts) {
   return result
 }
 
-/** Stops this ticket's pipeline; later stages pass the result through untouched. */
-const stop = (ticket, pr, outcome, summary, reasons = []) => ({ done: true, ticket, pr, outcome, summary, reasons })
+/** Stops this ticket's pipeline; later stages are skipped. `extra` carries report-only fields such as waitedFor. */
+const stop = (ticket, pr, outcome, summary, reasons = [], extra = {}) => ({ done: true, ticket, pr, outcome, summary, reasons, ...extra })
 
 // Merges run one at a time so each PR is updated onto a default branch that includes the previous merge.
 let mergeQueue = Promise.resolve()
@@ -651,219 +718,302 @@ async function cleanup(ticket, pr) {
 // Pipeline
 // ---------------------------------------------------------------------------
 
-const results = await pipeline(
-  tickets,
+/**
+ * Each ticket's outcome, for the tickets that wait on it (args.after). Settled with 'merged' as soon as the merge
+ * lands (before cleanup), and otherwise with the final outcome when the ticket's chain ends, however it ends.
+ */
+const finished = {}
+const settle = {}
+for (const n of tickets) finished[n] = new Promise(resolve => (settle[n] = resolve))
 
-  // 1. Implement
-  async (_, n) => {
-    const impl = await local(PRIORITY.implement, () => agent(
-      `Implement mode. Issue #${n}. Implement the issue and open a PR, following your instructions.\n\n` +
-        `${projectSection(n, { withSetup: true })}\n\n${escalationSummary()}\n\n` +
-        `${boardSection(n, ['start', 'review', 'ready', 'add', 'show'])}\n\n` +
-        `When you stop, label an existing PR ${code(CFG.merge.humanLabel)}.`,
-      { agentType: `${NS}ticket-implementer`, ...modelFor('implement'), phase: 'Implement', label: `implement #${n}`, schema: IMPLEMENT_SCHEMA },
-    ))
-    if (!impl) return stop(n, null, 'stopped', 'The implementer agent failed before reporting.')
-    if (impl.outcome !== 'pr_opened' || !impl.pr) return stop(n, impl.pr, impl.pr ? 'needs-human' : 'stopped', impl.summary)
-    log(`#${n}: PR #${impl.pr} opened`)
-    return { ticket: n, pr: impl.pr, implementation: impl.summary }
-  },
+const SHA = /^[0-9a-f]{40}$/
+const marker = (lens, sha) => `<!-- pipeline-review:${lens} @${sha} -->`
 
-  // 2. Review: every lens in parallel, while CI runs
-  async state => {
-    if (state.done) return state
-    const { ticket, pr } = state
-    const reviews = await parallel(
-      CFG.lenses.map(lens => () =>
-        withRetry(
-          `Lens: ${lens.key}. ${lens.focus}\n\nReview PR #${pr}, which closes issue #${ticket}. ` +
-            `Post your comment, then return your findings.\n\n${projectSection(ticket, { readOnly: true })}`,
-          { agentType: `${NS}pr-reviewer`, ...modelFor('review'), phase: 'Review', label: `${lens.key} #${ticket}`, schema: REVIEW_SCHEMA },
-        ),
+// 1. Implement, or pick up the PR a previous run (or a human) left
+async function implement(n) {
+  const deps = AFTER[n] ?? []
+  if (deps.length > 0) {
+    log(`#${n}: waiting for ${deps.map(d => `#${d}`).join(', ')} to merge`)
+    const outcomes = await Promise.all(deps.map(d => finished[d]))
+    const failed = deps.map((d, i) => ({ d, outcome: outcomes[i] })).filter(x => x.outcome !== 'merged')
+    if (failed.length > 0) {
+      const which = failed.map(x => `#${x.d} (${x.outcome})`).join(', ')
+      log(`#${n}: not started, because ${which} didn't merge`)
+      return stop(n, null, 'stopped', `Not started: it waits for ${which}, which didn't merge. Nothing was changed for this ticket.`, [], {
+        waitedFor: failed.map(x => x.d),
+      })
+    }
+  }
+
+  const resumePr = RESUME[n]
+  const impl = await local(PRIORITY.implement, () =>
+    agent(
+      resumePr
+        ? `Resume mode. Issue #${n}, PR #${resumePr}. Pick up the existing PR, following your instructions. ` +
+            `Remove these labels from the PR if it has them: ${code(CFG.merge.humanLabel)}, ${code(CFG.merge.readyLabel)}.\n\n` +
+            `${projectSection(n, { withSetup: true })}\n\n${boardSection(n, ['review', 'show'])}`
+        : `Implement mode. Issue #${n}. Implement the issue and open a PR, following your instructions.\n\n` +
+            `${projectSection(n, { withSetup: true })}\n\n${escalationSummary()}\n\n` +
+            `${boardSection(n, ['start', 'review', 'ready', 'add', 'show'])}\n\n` +
+            `When you stop, label an existing PR ${code(CFG.merge.humanLabel)}.`,
+      {
+        agentType: `${NS}ticket-implementer`,
+        ...modelFor('implement'),
+        phase: 'Implement',
+        label: resumePr ? `resume #${n}` : `implement #${n}`,
+        schema: IMPLEMENT_SCHEMA,
+      },
+    ),
+  )
+  if (!impl) return stop(n, resumePr ?? null, 'stopped', `The ${resumePr ? 'resume' : 'implementer'} agent failed before reporting.`)
+  if (impl.outcome !== 'pr_opened' || !impl.pr) return stop(n, impl.pr, impl.pr ? 'needs-human' : 'stopped', impl.summary)
+  log(resumePr ? `#${n}: picked up PR #${impl.pr}` : `#${n}: PR #${impl.pr} opened`)
+  return { ticket: n, pr: impl.pr, implementation: impl.summary, resumed: !!resumePr }
+}
+
+// 2. Review: every lens in parallel, while CI runs, each marking its comment with the head it reviewed
+async function review(state) {
+  const { ticket, pr } = state
+  const head = await withRetry(
+    `Run exactly this and nothing else:\n` +
+      `gh api repos/${REPO}/pulls/${pr} --jq '.head.sha + " " + .state'\n` +
+      `Return the two words it printed, verbatim, as sha and state. If it exits non-zero, return sha "" and state "".`,
+    { ...modelFor('review'), effort: 'low', phase: 'Review', label: `head #${ticket}`, schema: HEAD_SCHEMA },
+  )
+  if (!head || head.rateLimited || !SHA.test(head.sha)) {
+    return stop(ticket, pr, 'stopped', `Could not read PR #${pr}'s head commit, so it wasn't reviewed. Re-run /ic:factory ${ticket} to pick it up.`)
+  }
+  if (head.state !== 'open') return stop(ticket, pr, 'stopped', `PR #${pr} is ${head.state || 'not open'}; nothing to review.`)
+  const sha = head.sha
+
+  const reviews = await parallel(
+    CFG.lenses.map(lens => () =>
+      withRetry(
+        `Lens: ${lens.key}. ${lens.focus}\n\nReview PR #${pr}, which closes issue #${ticket}, at head ${sha}. ` +
+          `Your comment's marker line is exactly ${code(marker(lens.key, sha))}. ` +
+          `Post your comment, then return your findings.\n\n${projectSection(ticket, { readOnly: true })}`,
+        { agentType: `${NS}pr-reviewer`, ...modelFor('review'), phase: 'Review', label: `${lens.key} #${ticket}`, schema: REVIEW_SCHEMA },
       ),
+    ),
+  )
+  // Never trust a reviewer's `posted` flag: confirm each lens's marker comment for this head is on the PR.
+  // Markers from earlier runs carry an older head, so they don't count.
+  const claimed = CFG.lenses.filter((_, i) => reviews[i]?.posted).map(l => l.key)
+  const check = await withRetry(
+    `Run exactly this and nothing else:\n` +
+      `gh api repos/${REPO}/issues/${pr}/comments --paginate --jq '.[].body | capture("<!-- pipeline-review:(?<k>[a-z0-9-]+) @(?<s>[0-9a-f]{40}) -->"; "g") | .k + "@" + .s'\n` +
+      `Return every line it printed, verbatim, in markers (none is a valid answer when it exits 0). ` +
+      `If it exits non-zero, set checked to false; never guess.`,
+    { ...modelFor('review'), effort: 'low', phase: 'Review', label: `verify comments #${ticket}`, schema: MARKERS_SCHEMA },
+  )
+  const allKeys = CFG.lenses.map(l => l.key)
+  const valid = !!check && check.checked !== false && !check.rateLimited && Array.isArray(check.markers)
+  const found = valid
+    ? check.markers
+        .map(m => /^([a-z0-9-]+)@([0-9a-f]{40})$/.exec(m.trim()))
+        .filter(m => m && m[2] === sha)
+        .map(m => m[1])
+    : []
+  const missing = allKeys.filter(k => !claimed.includes(k) || !found.includes(k))
+  if (!valid) log(`#${ticket}: could not list the PR's comments, so every lens counts as unposted`)
+  else if (claimed.some(k => missing.includes(k))) {
+    log(`#${ticket}: reviewers claimed posted but no marker comment for ${sha.slice(0, 7)} found for: ${claimed.filter(k => missing.includes(k)).join(', ')}`)
+  }
+  const findings = reviews.filter(Boolean).flatMap(r => r.findings)
+  const count = s => findings.filter(f => f.severity === s).length
+  log(`#${ticket}: ${count('blocking')} blocking, ${count('should-fix')} should-fix, ${count('nit')} nit`)
+  return { ...state, findings, missingLenses: missing, reviewedHead: sha }
+}
+
+// 3. Fix: address findings and push (local checks), then wait for CI (GitHub only); repeat on CI failure
+async function fix(state) {
+  const { ticket, pr, reviewedHead } = state
+  const tail =
+    `\n\n${projectSection(ticket)}\n\n${boardSection(ticket, ['add'])}\n\n` +
+    `Push your fixes and return; don't wait for CI, the workflow does. When you stop, label the PR ${code(CFG.merge.humanLabel)}.`
+  const opts = { agentType: `${NS}ticket-implementer`, ...modelFor('fix'), phase: 'Fix' }
+  const summaries = []
+  // With no findings and every lens posted, there's nothing to answer: go straight to CI.
+  let prompt =
+    state.findings.length === 0 && state.missingLenses.length === 0
+      ? null
+      : `Fix mode. Issue #${ticket}, PR #${pr}. The pipeline reviewers have posted their comments on head ${reviewedHead}: ` +
+        `the ones whose marker line ends ${code(`@${reviewedHead} -->`)}. Pipeline review comments with any other head are from ` +
+        `earlier rounds; ignore them. Address the current ones, following your instructions.${tail}`
+  for (let round = 1; round <= CI_ATTEMPTS; round++) {
+    if (prompt) {
+      const result = await local(PRIORITY.fix, () =>
+        agent(prompt, { ...opts, label: round === 1 ? `fix #${ticket}` : `ci fix #${ticket} (${round})`, schema: FIX_SCHEMA }),
+      )
+      if (!result || result.outcome === 'stopped') {
+        return stop(ticket, pr, 'needs-human', result?.summary ?? 'The fix agent failed before reporting.')
+      }
+      summaries.push(result.summary)
+    }
+    const ci = await withRetry(
+      `Wait for CI on PR #${pr} in ${REPO}'s current head and report the result. Change nothing.\n` +
+        `1. ${CI_WAIT.replace('<PR>', pr)}\n` +
+        `2. If every check passed (skipped counts as passed), return green true and no failures.\n` +
+        `3. Otherwise return green false and, for each failing check, its name and a short summary of why it failed: ` +
+        `read gh run view <run-id> --repo ${REPO} --log-failed and quote the decisive lines (error, failing test, file:line).`,
+      { ...modelFor('fix'), effort: 'low', phase: 'Fix', label: `ci #${ticket}${round > 1 ? ` (${round})` : ''}`, schema: CI_SCHEMA },
     )
-    // Never trust a reviewer's `posted` flag: confirm each lens's marker comment is on the PR.
-    const claimed = CFG.lenses.filter((_, i) => reviews[i]?.posted).map(l => l.key)
-    const check = await withRetry(
-      `Run exactly this and nothing else:\n` +
-        `gh api repos/${REPO}/issues/${pr}/comments --paginate --jq '.[].body | capture("<!-- pipeline-review:(?<k>[a-z0-9-]+) -->"; "g") | "pipeline-review:" + .k'\n` +
-        `Return every line it printed, verbatim, in markers (none is a valid answer when it exits 0). ` +
-        `If it exits non-zero, set checked to false; never guess.`,
-      { ...modelFor('review'), effort: 'low', phase: 'Review', label: `verify comments #${ticket}`, schema: MARKERS_SCHEMA },
+    // If CI couldn't be read, carry on: the verdict checks CI itself and blocks unless it is green.
+    if (!ci || ci.rateLimited || ci.green) return { ...state, fix: summaries.join(' ') }
+    const failing = ci.failures.map(f => `- ${f.name}: ${f.summary}`).join('\n') || '- (no failure details were reported)'
+    log(`#${ticket}: CI failed (${ci.failures.map(f => f.name).join(', ') || 'unknown'}), round ${round}/${CI_ATTEMPTS}`)
+    if (round === CI_ATTEMPTS) {
+      return { ...state, ciFailed: ci.failures.map(f => `CI still failing after ${CI_ATTEMPTS} CI runs with fixes between them: ${f.name}: ${f.summary}`) }
+    }
+    prompt =
+      `CI mode. Issue #${ticket}, PR #${pr}. These checks failed on the PR's current head:\n${failing}\n` +
+      `Reproduce each failure locally where you can, fix it, and push, following your instructions. If a failure is ` +
+      `outside this PR (flaky infrastructure, an unrelated broken test on ${BASE}), stop instead.${tail}`
+  }
+}
+
+// 4. Verdict: the agent judges CI, findings, criteria and post-review commits; escalation is matched here, in code
+async function verdict(state) {
+  if (state.ciFailed) return { ...state, merge: false, reasons: state.ciFailed }
+  const { ticket, pr, reviewedHead } = state
+  const missingNote =
+    state.missingLenses.length > 0
+      ? `\n\nThese review lenses failed to post and count as unreviewed: ${state.missingLenses.join(', ')}. Decide block.`
+      : ''
+  const commandStep = CFG.escalation.command
+    ? `4. From the worktree ${worktree(ticket)} (${ROOT_NOTE}), run ${code(fill(CFG.escalation.command, { pr, issue: ticket }))}. ` +
+      'If it exits 0 and prints JSON with an "escalations" array, return that array exactly in command.escalations with ok true. ' +
+      'Otherwise set ok false, escalations [] and put the exit code and last lines of output in error.'
+    : '4. No escalation command is configured: return command as null.'
+  const [decision, facts] = await parallel([
+    () =>
+      withRetry(
+        `PR #${pr} closes issue #${ticket}. Decide whether it can be merged without a human, following your instructions. ` +
+          `Escalation rules are checked separately; ignore them.\n\n` +
+          `The pipeline reviews covered head ${reviewedHead}: their marker lines end ${code(`@${reviewedHead} -->`)}, and ` +
+          `pipeline review comments with any other head are from earlier rounds. Commits after ${reviewedHead} were never ` +
+          `reviewed: review that diff yourself, as described under "Commits after the review".${missingNote}\n\n` +
+          `${projectSection(ticket, { readOnly: true })}`,
+        { agentType: `${NS}pr-verdict`, ...modelFor('verdict'), phase: 'Verdict', label: `verdict #${ticket}`, schema: VERDICT_SCHEMA },
+      ),
+    () =>
+      withRetry(
+        'Collect facts; do not judge them. Copy every value verbatim.\n' +
+          `1. files: gh api repos/${REPO}/pulls/${pr}/files --paginate --jq '.[].filename'\n` +
+          `2. prLabels: gh api repos/${REPO}/issues/${pr} --jq '.labels[].name'\n` +
+          `3. issueLabels: gh api repos/${REPO}/issues/${ticket} --jq '.labels[].name'\n` +
+          commandStep,
+        { ...modelFor('verdict'), effort: 'low', phase: 'Verdict', label: `escalation facts #${ticket}`, schema: FACTS_SCHEMA },
+      ),
+  ])
+  const escalations = escalationsFrom(facts)
+  if (!decision) return { ...state, merge: false, reasons: ['The verdict agent failed before reporting.', ...escalations.map(e => `Escalation (${e.rule}): ${e.reason}`)] }
+  if (decision.rateLimited) log(`#${ticket}: verdict still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts`)
+  const { merge, reasons } = gate(decision, escalations)
+  if (state.missingLenses.length > 0) reasons.push(`Review lenses that never posted: ${state.missingLenses.join(', ')}`)
+  return { ...state, merge: merge && state.missingLenses.length === 0, reasons, verdict: decision }
+}
+
+// 5. Merge (serialised), mark ready, or escalate
+async function finish(state) {
+  const { ticket, pr } = state
+  const ghRepo = `--repo ${REPO}`
+
+  if (!state.merge) {
+    const done = await agent(
+      `PR #${pr} (issue #${ticket}) in ${REPO} must not merge without a human. Do exactly this, nothing else:\n` +
+        `1. gh pr edit ${pr} ${ghRepo} --add-label ${CFG.merge.humanLabel}\n` +
+        `2. Post one PR comment starting with "<!-- pipeline-verdict -->", a "### Needs human review" heading, ` +
+        `and these reasons as a bulleted list, then one line on what decision is needed:\n` +
+        state.reasons.map(r => `- ${r}`).join('\n') +
+        `\nDo not change code, merge, or move the board card. Return outcome "needs-human".`,
+      { ...modelFor('merge'), phase: 'Merge', label: `escalate #${ticket}`, schema: FINISH_SCHEMA },
     )
-    const allKeys = CFG.lenses.map(l => l.key)
-    const valid = !!check && check.checked !== false && !check.rateLimited && Array.isArray(check.markers)
-    const found = valid ? check.markers.map(m => /pipeline-review:([a-z0-9-]+)/.exec(m)?.[1]).filter(Boolean) : []
-    const missing = allKeys.filter(k => !claimed.includes(k) || !found.includes(k))
-    if (!valid) log(`#${ticket}: could not list the PR's comments, so every lens counts as unposted`)
-    else if (claimed.some(k => missing.includes(k))) {
-      log(`#${ticket}: reviewers claimed posted but no marker comment found for: ${claimed.filter(k => missing.includes(k)).join(', ')}`)
+    return stop(ticket, pr, 'needs-human', done?.summary ?? 'Escalated; labelling may have failed.', state.reasons)
+  }
+
+  if (!CFG.merge.enabled) {
+    const done = await agent(
+      `PR #${pr} (issue #${ticket}) in ${REPO} passed every pipeline check. Merging is turned off for this repo, so do exactly this:\n` +
+        `1. gh pr edit ${pr} ${ghRepo} --add-label ${CFG.merge.readyLabel}\n` +
+        `2. Post one PR comment starting with "<!-- pipeline-verdict -->" and a "### Ready to merge" heading, saying CI is green, ` +
+        `every review lens posted, no blocking finding is unresolved and every acceptance criterion is met.\n` +
+        `Do not merge, change code or move the board card. Return outcome "ready".`,
+      { ...modelFor('merge'), phase: 'Merge', label: `mark ready #${ticket}`, schema: FINISH_SCHEMA },
+    )
+    return stop(ticket, pr, 'ready', done?.summary ?? 'Marked ready; labelling may have failed.')
+  }
+
+  const label = `add the ${CFG.merge.humanLabel} label to the PR`
+  const steps = [
+    `Update the branch if it is behind ${BASE}: gh api -X PUT repos/${REPO}/pulls/${pr}/update-branch ` +
+      `(HTTP 202 means accepted; it can take a few seconds to show up in gh pr view ${pr} ${ghRepo} --json headRefOid). ` +
+      `If it fails with HTTP 422 (merge conflict), ${label}, comment that the branch conflicts with ${BASE}, and return outcome ` +
+      `"needs-human". Any other failure that is not a rate limit: label and comment the same way. If the branch is not behind, skip the update.`,
+    `Wait for CI on the current head: ${CI_WAIT.replace('<PR>', pr)} If any check fails, ${label}, comment with the failing check, and return "needs-human".`,
+    `gh pr merge ${pr} ${ghRepo} --${CFG.merge.method}${CFG.merge.deleteBranch ? ' --delete-branch' : ''}. Never use --admin or --auto.`,
+    `gh issue view ${ticket} ${ghRepo} --json state: if it is still open, close it with a comment linking PR #${pr}.`,
+  ]
+  const b = CFG.board
+  if (b.type === 'commands' && b.commands.done) steps.push(`Board: run ${code(fill(b.commands.done, { issue: ticket }))} from the worktree.`)
+  if (b.type === 'commands' && b.commands.show) steps.push(`Board: run ${code(fill(b.commands.show, { issue: ticket }))} and report the card's status.`)
+  if (b.type === 'github-project') steps.push(`Board: if issue #${ticket} isn't already in "${b.columns.done}", move it there (see Board below), then report its status.`)
+  const result = await serialised(async () => {
+    const done = await withRetry(
+      `Merge PR #${pr} (issue #${ticket}) in ${REPO}. Don't rebase or push from the local worktree: GitHub updates the branch ` +
+        `server-side and CI runs the same checks. Run gh and git commands from ${worktree(ticket)}; ${ROOT_NOTE}\n` +
+        steps.map((s, i) => `${i + 1}. ${s}`).join('\n') +
+        `\nReturn outcome "merged" only if gh pr view ${pr} ${ghRepo} --json state reports MERGED.` +
+        (b.type === 'github-project' ? `\n\n${boardSection(ticket, ['done', 'show'])}` : ''),
+      { ...modelFor('merge'), phase: 'Merge', label: `merge #${ticket}`, schema: FINISH_SCHEMA },
+    )
+    if (!done) return stop(ticket, pr, 'needs-human', 'The merge agent failed before reporting; check the PR state.')
+    if (done.rateLimited && done.outcome !== 'merged') {
+      return stop(ticket, pr, 'needs-human', `Still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts; the PR was not merged. Re-run the merge later. ${done.summary}`)
     }
-    const findings = reviews.filter(Boolean).flatMap(r => r.findings)
-    const count = s => findings.filter(f => f.severity === s).length
-    log(`#${ticket}: ${count('blocking')} blocking, ${count('should-fix')} should-fix, ${count('nit')} nit`)
-    return { ...state, findings, missingLenses: missing }
-  },
+    log(`#${ticket}: ${done.outcome}`)
+    return stop(ticket, pr, done.outcome, done.summary)
+  })
+  if (result.outcome !== 'merged') return result
+  // Tickets waiting on this one can start now; cleanup runs outside the merge queue, so the next merge doesn't wait for it.
+  settle[ticket]('merged')
+  const clean = await cleanup(ticket, pr)
+  return { ...result, summary: `${result.summary} ${clean}`, worktreeKept: !/^Worktree removed\./.test(clean) }
+}
 
-  // 3. Fix: address findings and push (local checks), then wait for CI (GitHub only); repeat on CI failure
-  async state => {
-    if (state.done) return state
-    const { ticket, pr } = state
-    const tail =
-      `\n\n${projectSection(ticket)}\n\n${boardSection(ticket, ['add'])}\n\n` +
-      `Push your fixes and return; don't wait for CI, the workflow does. When you stop, label the PR ${code(CFG.merge.humanLabel)}.`
-    const opts = { agentType: `${NS}ticket-implementer`, ...modelFor('fix'), phase: 'Fix' }
-    const summaries = []
-    // With no findings and every lens posted, there's nothing to answer: go straight to CI.
-    let prompt =
-      state.findings.length === 0 && state.missingLenses.length === 0
-        ? null
-        : `Fix mode. Issue #${ticket}, PR #${pr}. The pipeline reviewers have posted their comments. ` +
-          `Address them, following your instructions.${tail}`
-    for (let round = 1; round <= CI_ATTEMPTS; round++) {
-      if (prompt) {
-        const fix = await local(PRIORITY.fix, () =>
-          agent(prompt, { ...opts, label: round === 1 ? `fix #${ticket}` : `ci fix #${ticket} (${round})`, schema: FIX_SCHEMA }),
-        )
-        if (!fix || fix.outcome === 'stopped') {
-          return stop(ticket, pr, 'needs-human', fix?.summary ?? 'The fix agent failed before reporting.')
-        }
-        summaries.push(fix.summary)
-      }
-      const ci = await withRetry(
-        `Wait for CI on PR #${pr} in ${REPO}'s current head and report the result. Change nothing.\n` +
-          `1. ${CI_WAIT.replace('<PR>', pr)}\n` +
-          `2. If every check passed (skipped counts as passed), return green true and no failures.\n` +
-          `3. Otherwise return green false and, for each failing check, its name and a short summary of why it failed: ` +
-          `read gh run view <run-id> --repo ${REPO} --log-failed and quote the decisive lines (error, failing test, file:line).`,
-        { ...modelFor('fix'), effort: 'low', phase: 'Fix', label: `ci #${ticket}${round > 1 ? ` (${round})` : ''}`, schema: CI_SCHEMA },
-      )
-      // If CI couldn't be read, carry on: the verdict checks CI itself and blocks unless it is green.
-      if (!ci || ci.rateLimited || ci.green) return { ...state, fix: summaries.join(' ') }
-      const failing = ci.failures.map(f => `- ${f.name}: ${f.summary}`).join('\n') || '- (no failure details were reported)'
-      log(`#${ticket}: CI failed (${ci.failures.map(f => f.name).join(', ') || 'unknown'}), round ${round}/${CI_ATTEMPTS}`)
-      if (round === CI_ATTEMPTS) {
-        return { ...state, ciFailed: ci.failures.map(f => `CI still failing after ${CI_ATTEMPTS} CI runs with fixes between them: ${f.name}: ${f.summary}`) }
-      }
-      prompt =
-        `CI mode. Issue #${ticket}, PR #${pr}. These checks failed on the PR's current head:\n${failing}\n` +
-        `Reproduce each failure locally where you can, fix it, and push, following your instructions. If a failure is ` +
-        `outside this PR (flaky infrastructure, an unrelated broken test on ${BASE}), stop instead.${tail}`
+const STAGES = [review, fix, verdict, finish]
+
+/** One ticket's whole chain. Tickets run alongside each other; the local-checks limiter and args.after order them. */
+async function runTicket(n) {
+  let state = null
+  try {
+    state = await implement(n)
+    for (const stage of STAGES) {
+      if (state.done) break
+      state = await stage(state)
     }
-  },
+    return state
+  } finally {
+    // A promise settles once, so this is a no-op for a ticket that already settled as merged.
+    settle[n](state?.done ? state.outcome : 'stopped')
+  }
+}
 
-  // 4. Verdict: the agent judges CI, findings and criteria; escalation is matched here, in code
-  async state => {
-    if (state.done) return state
-    if (state.ciFailed) return { ...state, merge: false, reasons: state.ciFailed }
-    const { ticket, pr } = state
-    const missingNote =
-      state.missingLenses.length > 0
-        ? `\n\nThese review lenses failed to post and count as unreviewed: ${state.missingLenses.join(', ')}. Decide block.`
-        : ''
-    const commandStep = CFG.escalation.command
-      ? `4. From the worktree ${worktree(ticket)} (${ROOT_NOTE}), run ${code(fill(CFG.escalation.command, { pr, issue: ticket }))}. ` +
-        'If it exits 0 and prints JSON with an "escalations" array, return that array exactly in command.escalations with ok true. ' +
-        'Otherwise set ok false, escalations [] and put the exit code and last lines of output in error.'
-      : '4. No escalation command is configured: return command as null.'
-    const [verdict, facts] = await parallel([
-      () =>
-        withRetry(
-          `PR #${pr} closes issue #${ticket}. Decide whether it can be merged without a human, following your instructions. ` +
-            `Escalation rules are checked separately; ignore them.${missingNote}\n\n${projectSection(ticket, { readOnly: true })}`,
-          { agentType: `${NS}pr-verdict`, ...modelFor('verdict'), phase: 'Verdict', label: `verdict #${ticket}`, schema: VERDICT_SCHEMA },
-        ),
-      () =>
-        withRetry(
-          'Collect facts; do not judge them. Copy every value verbatim.\n' +
-            `1. files: gh api repos/${REPO}/pulls/${pr}/files --paginate --jq '.[].filename'\n` +
-            `2. prLabels: gh api repos/${REPO}/issues/${pr} --jq '.labels[].name'\n` +
-            `3. issueLabels: gh api repos/${REPO}/issues/${ticket} --jq '.labels[].name'\n` +
-            commandStep,
-          { ...modelFor('verdict'), effort: 'low', phase: 'Verdict', label: `escalation facts #${ticket}`, schema: FACTS_SCHEMA },
-        ),
-    ])
-    const escalations = escalationsFrom(facts)
-    if (!verdict) return { ...state, merge: false, reasons: ['The verdict agent failed before reporting.', ...escalations.map(e => `Escalation (${e.rule}): ${e.reason}`)] }
-    if (verdict.rateLimited) log(`#${ticket}: verdict still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts`)
-    const { merge, reasons } = gate(verdict, escalations)
-    if (state.missingLenses.length > 0) reasons.push(`Review lenses that never posted: ${state.missingLenses.join(', ')}`)
-    return { ...state, merge: merge && state.missingLenses.length === 0, reasons, verdict }
-  },
-
-  // 5. Merge (serialised), mark ready, or escalate
-  async state => {
-    if (state.done) return state
-    const { ticket, pr } = state
-    const ghRepo = `--repo ${REPO}`
-
-    if (!state.merge) {
-      const finish = await agent(
-        `PR #${pr} (issue #${ticket}) in ${REPO} must not merge without a human. Do exactly this, nothing else:\n` +
-          `1. gh pr edit ${pr} ${ghRepo} --add-label ${CFG.merge.humanLabel}\n` +
-          `2. Post one PR comment starting with "<!-- pipeline-verdict -->", a "### Needs human review" heading, ` +
-          `and these reasons as a bulleted list, then one line on what decision is needed:\n` +
-          state.reasons.map(r => `- ${r}`).join('\n') +
-          `\nDo not change code, merge, or move the board card. Return outcome "needs-human".`,
-        { ...modelFor('merge'), phase: 'Merge', label: `escalate #${ticket}`, schema: FINISH_SCHEMA },
-      )
-      return stop(ticket, pr, 'needs-human', finish?.summary ?? 'Escalated; labelling may have failed.', state.reasons)
-    }
-
-    if (!CFG.merge.enabled) {
-      const finish = await agent(
-        `PR #${pr} (issue #${ticket}) in ${REPO} passed every pipeline check. Merging is turned off for this repo, so do exactly this:\n` +
-          `1. gh pr edit ${pr} ${ghRepo} --add-label ${CFG.merge.readyLabel}\n` +
-          `2. Post one PR comment starting with "<!-- pipeline-verdict -->" and a "### Ready to merge" heading, saying CI is green, ` +
-          `every review lens posted, no blocking finding is unresolved and every acceptance criterion is met.\n` +
-          `Do not merge, change code or move the board card. Return outcome "ready".`,
-        { ...modelFor('merge'), phase: 'Merge', label: `mark ready #${ticket}`, schema: FINISH_SCHEMA },
-      )
-      return stop(ticket, pr, 'ready', finish?.summary ?? 'Marked ready; labelling may have failed.')
-    }
-
-    const label = `add the ${CFG.merge.humanLabel} label to the PR`
-    const steps = [
-      `Update the branch if it is behind ${BASE}: gh api -X PUT repos/${REPO}/pulls/${pr}/update-branch ` +
-        `(HTTP 202 means accepted; it can take a few seconds to show up in gh pr view ${pr} ${ghRepo} --json headRefOid). ` +
-        `If it fails with HTTP 422 (merge conflict), ${label}, comment that the branch conflicts with ${BASE}, and return outcome ` +
-        `"needs-human". Any other failure that is not a rate limit: label and comment the same way. If the branch is not behind, skip the update.`,
-      `Wait for CI on the current head: ${CI_WAIT.replace('<PR>', pr)} If any check fails, ${label}, comment with the failing check, and return "needs-human".`,
-      `gh pr merge ${pr} ${ghRepo} --${CFG.merge.method}${CFG.merge.deleteBranch ? ' --delete-branch' : ''}. Never use --admin or --auto.`,
-      `gh issue view ${ticket} ${ghRepo} --json state: if it is still open, close it with a comment linking PR #${pr}.`,
-    ]
-    const b = CFG.board
-    if (b.type === 'commands' && b.commands.done) steps.push(`Board: run ${code(fill(b.commands.done, { issue: ticket }))} from the worktree.`)
-    if (b.type === 'commands' && b.commands.show) steps.push(`Board: run ${code(fill(b.commands.show, { issue: ticket }))} and report the card's status.`)
-    if (b.type === 'github-project') steps.push(`Board: if issue #${ticket} isn't already in "${b.columns.done}", move it there (see Board below), then report its status.`)
-    return serialised(async () => {
-      const finish = await withRetry(
-        `Merge PR #${pr} (issue #${ticket}) in ${REPO}. Don't rebase or push from the local worktree: GitHub updates the branch ` +
-          `server-side and CI runs the same checks. Run gh and git commands from ${worktree(ticket)}; ${ROOT_NOTE}\n` +
-          steps.map((s, i) => `${i + 1}. ${s}`).join('\n') +
-          `\nReturn outcome "merged" only if gh pr view ${pr} ${ghRepo} --json state reports MERGED.` +
-          (b.type === 'github-project' ? `\n\n${boardSection(ticket, ['done', 'show'])}` : ''),
-        { ...modelFor('merge'), phase: 'Merge', label: `merge #${ticket}`, schema: FINISH_SCHEMA },
-      )
-      if (!finish) return stop(ticket, pr, 'needs-human', 'The merge agent failed before reporting; check the PR state.')
-      if (finish.rateLimited && finish.outcome !== 'merged') {
-        return stop(ticket, pr, 'needs-human', `Still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts; the PR was not merged. Re-run the merge later. ${finish.summary}`)
-      }
-      log(`#${ticket}: ${finish.outcome}`)
-      return stop(ticket, pr, finish.outcome, finish.summary)
-    }).then(async result => {
-      // Cleanup runs outside the merge queue, so the next merge doesn't wait for it.
-      if (result.outcome !== 'merged') return result
-      const clean = await cleanup(ticket, pr)
-      return { ...result, summary: `${result.summary} ${clean}` }
-    })
-  },
-)
+const results = await parallel(tickets.map(n => () => runTicket(n)))
 
 return {
   results: results.map((r, i) =>
     r
-      ? { ticket: r.ticket, pr: r.pr, outcome: r.outcome, summary: r.summary, reasons: r.reasons ?? [] }
-      : stop(tickets[i], null, 'stopped', 'The pipeline crashed for this ticket.'),
+      ? {
+          ticket: r.ticket,
+          pr: r.pr,
+          outcome: r.outcome,
+          summary: r.summary,
+          reasons: r.reasons ?? [],
+          resumed: !!RESUME[r.ticket],
+          waitedFor: r.waitedFor ?? [],
+          worktreeKept: r.outcome === 'merged' ? !!r.worktreeKept : r.pr != null,
+        }
+      : { ...stop(tickets[i], RESUME[tickets[i]] ?? null, 'stopped', 'The pipeline crashed for this ticket.'), resumed: !!RESUME[tickets[i]], waitedFor: [], worktreeKept: true },
   ),
 }

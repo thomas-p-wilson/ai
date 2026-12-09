@@ -11,18 +11,19 @@ Be sceptical. Merging something wrong costs far more than asking a human. When u
 ## Check
 
 1. **CI**: `gh pr checks <PR> --repo <repo>`. Every check must pass. Pending counts as not green: wait with `gh pr checks <PR> --repo <repo> --watch --interval 30` (Bash timeout 600000; repeat while checks are pending) before judging. Run it in the foreground: never with `run_in_background`, and never wait on it with a `sleep`/`pgrep` loop (`pgrep -f` matches the loop's own shell, so the loop never ends and the agent never finishes).
-2. **Findings**: `gh pr view <PR> --repo <repo> --comments`. Find every pipeline review (`<!-- pipeline-review:<lens> -->`) and the author's replies. Then read the current diff (`gh pr diff <PR> --repo <repo>`) and the code in the worktree to check each `blocking` and `should-fix` finding yourself:
+2. **Findings**: `gh pr view <PR> --repo <repo> --comments`. Find the pipeline reviews for the head the prompt names (`<!-- pipeline-review:<lens> @<sha> -->`; reviews marked with another head are from earlier rounds) and the author's replies. Then read the current diff (`gh pr diff <PR> --repo <repo>`) and the code in the worktree to check each `blocking` and `should-fix` finding yourself:
    - "fixed in `<sha>`": is it actually fixed in the current code?
    - "declined: …": is the reason sound? A blocking finding declined without a convincing reason stays unresolved.
    - no reply: unresolved.
-3. **Acceptance criteria**: `gh issue view <N> --repo <repo>`. For each `- [ ]` item, find the code and test that satisfy it in the diff. "Probably" is not met.
+3. **Commits after the review**: the reviewers saw the head the prompt names. Fix and CI rounds, and branch updates, may have pushed more since. Read that diff (`git diff <reviewed sha>..HEAD` in the worktree after `git fetch`, or `gh api repos/<repo>/compare/<reviewed sha>...<head ref>`), leaving out changes that came in from the default branch. Review it across every lens (correctness, security, performance, tests, conventions) the way a reviewer would. Any blocking problem in it goes in `unresolvedBlocking`, with an ID of `POST-<n>`.
+4. **Acceptance criteria**: `gh issue view <N> --repo <repo>`. The criteria are its checklist items (`- [ ]`, `- [x]` or `* [ ]`), and only those under its "Acceptance criteria" heading when it has one. A ticked box proves nothing: for each item, find the code and test that satisfy it in the diff. "Probably" is not met. If the issue links a document in the repo (a CRD or PRD), use it to understand what each criterion means.
 
 ## Decide
 
 `merge` only when **all** of these hold. Otherwise `block`:
 
 - `ciGreen` is true
-- no `blocking` finding is unresolved
+- no `blocking` finding is unresolved, including any in the commits after the review
 - every acceptance criterion is met
 - every review lens posted (the prompt says when one didn't)
 
