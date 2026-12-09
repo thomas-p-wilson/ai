@@ -1,0 +1,29 @@
+#!/bin/bash
+# Fake claude for the Ralph tests. Each call performs the next line of
+# $FAKE_PLAN (one action per call; $FAKE_STATE counts the calls), acting on
+# the repo the way a real agent iteration would, or misbehaving on purpose.
+cat >/dev/null
+n=$(( $(cat "$FAKE_STATE" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE_STATE"
+action=$(sed -n "${n}p" "$FAKE_PLAN")
+next=$(jq -r '[.userStories[] | select(.passes != true)] | sort_by(.order) | first | .id' prd.json)
+pass() { jq --arg id "$1" '(.userStories[] | select(.id == $id) | .passes) = true' prd.json > p.tmp && mv p.tmp prd.json; }
+note() { jq --arg id "$next" --arg n "$1" '(.userStories[] | select(.id == $id) | .notes) = $n' prd.json > p.tmp && mv p.tmp prd.json; }
+case $action in
+  complete) echo "code $next" > "src-$next.txt"; pass "$next"; echo "- $next done" >> progress.txt; git add -A; git commit -qm "feat($next): story $next" ;;
+  complete-last) echo "code $next" > "src-$next.txt"; pass "$next"; git add -A; git commit -qm "feat($next): story $next"
+                 sed -i 's|<status>in-progress</status>|<status>complete</status>|' docs/features/demo/cr.md; git commit -qam "docs(demo): mark implementation complete"; echo "<promise>COMPLETE</promise>" ;;
+  oldstyle) echo x > "src-$next.txt"; pass "$next"; git add -A; git commit -qm "feat: $next - story" ;;
+  attempt) note "tried X"; echo "- attempt" >> progress.txt; git add -A; git commit -qm "chore($next): attempt: tests failed" ;;
+  attempt-dirty) echo leftover > src-left.txt; note "tried"; git add -A; git commit -qm "chore($next): attempt: oops" ;;
+  blocked) note "needs API key"; git add -A; git commit -qm "chore($next): blocked: needs API key"; echo "STORY_BLOCKED: $next needs an API key" ;;
+  edit-criteria) jq --arg id "$next" '(.userStories[] | select(.id == $id) | .acceptanceCriteria) = ["easier"]' prd.json > p.tmp && mv p.tmp prd.json; pass "$next"; git add -A; git commit -qm "feat($next): story" ;;
+  two) for id in $(jq -r '[.userStories[] | select(.passes != true)] | sort_by(.order) | .[0:2][] | .id' prd.json); do pass $id; done; git add -A; git commit -qm "feat($next): story" ;;
+  skip) id=$(jq -r '[.userStories[] | select(.passes != true)] | sort_by(.order) | .[1].id' prd.json); pass $id; git add -A; git commit -qm "feat($id): story" ;;
+  nocommit) echo "did nothing" ;;
+  crash-dirty) echo half > half.txt; exit 3 ;;
+  crash) exit 3 ;;
+  switch) git switch -qc other ;;
+  hang) sleep 120 ;;
+  login) echo "OAuth session expired. Please run /login." ;;
+  commit-failed) echo "code $next" > "src-$next.txt"; echo "COMMIT_FAILED: gpg: signing failed" ;;
+esac

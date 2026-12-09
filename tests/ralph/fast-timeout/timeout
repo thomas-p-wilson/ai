@@ -1,0 +1,5 @@
+#!/bin/bash
+# Stand-in for coreutils timeout that reads "Nm" as N seconds, so the
+# iteration-timeout path can be tested without waiting minutes.
+limit=${1%m}; shift
+exec "$REAL_TIMEOUT" "$limit" "$@"

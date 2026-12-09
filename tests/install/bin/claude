@@ -1,0 +1,14 @@
+#!/bin/bash
+# Fake claude for the install tests: remembers whether the marketplace and the
+# plugin are installed (in $FAKE_STATE_DIR) and logs every call to its "calls" file.
+S=$FAKE_STATE_DIR; mkdir -p "$S"; echo "claude $*" >> "$S/calls"
+case "$*" in
+  "plugin marketplace list") echo "Configured marketplaces:"; [ -f "$S/mp" ] && printf '\n  ❯ intellect-collective\n    Source: Folder (x)\n' ;;
+  "plugin marketplace add"*) touch "$S/mp" ;;
+  "plugin marketplace update"*) ;;
+  "plugin marketplace remove"*) rm -f "$S/mp" ;;
+  "plugin list") echo "Installed plugins:"; [ -f "$S/pl" ] && printf '\n  ❯ ic@intellect-collective\n    Version: 1.0.0\n' ;;
+  "plugin install"*) touch "$S/pl" ;;
+  "plugin uninstall"*) rm -f "$S/pl" ;;
+  *) echo "fake claude: unexpected call: $*" >&2; exit 1 ;;
+esac

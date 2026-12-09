@@ -1,0 +1,40 @@
+# Changelog
+
+Changes to the `ic` plugin, Ralph (`bin/ralph.sh`) and `install.sh`. Versions are the plugin's `version` in `plugins/ic/.claude-plugin/plugin.json`.
+
+## Unreleased
+
+## 2.0.0 — 2026-12-09
+
+The first release since the repo became a plugin marketplace. It renames or removes some commands and changes Ralph's commit format, so it's a major version.
+
+### Breaking
+
+- The `work-tickets` workflow is now `ic:factory-workflow`.
+- `cr-investigate`, `cr-context-update` and `cr-impact-analysis` are folded into `/ic:crd`: use `--context` (refresh `PROJECT.md`) and `--context rebuild` instead.
+- Ralph's commits are conventional: `<type>(<story id>): <title>` for a finished story, `chore(<id>): attempt: …` and `chore(<id>): blocked: …` for one that didn't pass. It runs only on `prd.json`'s branch, and archives `prd.json` and `progress.txt` to `docs/features/<slug>/ralph/` when it finishes. Its non-git mode and the old branch-change archiving are gone.
+
+### Added
+
+- `/ic:build`: the architect, critic, developer and tester agents design, build and test one change while you watch.
+- Factory: chains dependent tickets (`after`), resumes tickets that already have a PR, and caps agents running local checks (`concurrency.localChecks`, `--local-checks`).
+- Factory: every stopped PR gets a `needs-human` label and one comment with the reasons; review lenses that fail to post are re-run once; CI waits have a limit (`ci.timeoutMinutes`); the merge is pinned to the commit the verdict judged.
+- Ralph: checks every iteration (branch, clean tree, signing, `prd.json` changes), retries a failed story once, has a per-iteration time limit (`--iteration-timeout`), and checks the close-out (doc marked complete, branch pushed, PR open).
+- `install.sh --uninstall` and `--help`; a dependency check (`claude`, `git`, `jq`, `timeout`, `gh` and its `project` scope).
+- `brainstorm` can shelve an idea; `prd` saves after every phase (`--resume`); `crd` can file its change as GitHub issues for factory.
+- Tests for the factory workflow, Ralph and the installer (`tests/run.sh`), run in CI.
+
+### Changed
+
+- `ideate` adds a personal inbox for ideas with no project yet, a status header on each idea, and promoting or shelving ideas; each later skill sets the idea's status when it starts on it.
+- `ralph-prep` creates the run's branch (in a worktree by default) and commits the run's files.
+- `triage` reads the repo in bulk and recommends a batch for factory; `standup` surfaces factory PRs that need you; `pulse` shows what's still broken, not just what changed; `test-audit` proves each test redundant before removing it and waits for approval.
+- `install.sh` clones over HTTPS and leaves a `ralph` it didn't install alone.
+
+### Fixed
+
+- `board` reads CRD types correctly and finds Ralph runs and PRs in other worktrees.
+
+## 1.0.0 — 2026-12-08
+
+- The repo becomes the `intellect-collective` marketplace with one plugin, `ic`.

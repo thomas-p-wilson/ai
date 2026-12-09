@@ -1,0 +1,4 @@
+#!/bin/bash
+# Fake amp: saves the prompt it was given, then fails, ending the run.
+cat > "$FAKE_AMP_PROMPT"
+exit 3

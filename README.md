@@ -250,5 +250,7 @@ Anytime:
 - **Add an agent:** drop `plugins/ic/agents/<agent>.md` in; agents are found automatically.
 - **Add a workflow:** drop `plugins/ic/workflows/<name>.js` in; it's found automatically as `ic:<name>`. Inside it, refer to the plugin's agents as `ic:<agent>`.
 - **Validate:** `claude plugin validate plugins/ic` checks the manifests and lists every skill and agent it finds.
+- **Test:** `tests/run.sh` runs every check: static checks (including that every skill is in `plugin.json` and the table above), and the factory-workflow, `ralph.sh` and `install.sh` suites, all against fakes. CI runs it on every push and PR.
+- **Release:** bump `version` in `plugin.json` and move `CHANGELOG.md`'s "Unreleased" entries under it. Installs from GitHub only update when the version changes. `CLAUDE.md` has the full rules for working on the repo.
 - **Try it:** with the local install, run `/reload-plugins` (or start a new session) to pick up changes. A session that started before a change keeps the old skills and agents.
 - **Document it:** add the skill to the [At a glance](#at-a-glance) table and its section above, and to the plugin `description` in both `plugin.json` and `.claude-plugin/marketplace.json` if it's a new area.
