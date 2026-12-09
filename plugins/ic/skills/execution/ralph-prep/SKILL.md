@@ -16,6 +16,14 @@ Take a PRD or CRD (markdown file or text) and convert it to `prd.json` in your r
 
 **If converting a CRD:** first check its state. If `<meta><status>` is `draft`, list its `<tbd>` items and ask whether to settle them first (`/ic:crd --resume <slug>`) or convert anyway. If `<implementation><status>` is `filed`, its work was already filed as GitHub issues for `/ic:factory` (listed in `<implementation><issues>`): say so and ask before converting, since both routes would build the same thing. Then: its `<requirements>` (each already MoSCoW-prioritized) map to user stories directly — one requirement per story unless it fails the size rule below. Attach whichever of the CRD's `<acceptance-criteria>` entries verify that requirement (each criterion names its requirement in a `requirement` attribute; older CRDs may not, so match by content); carry over `<impact-analysis>` file paths into the story description where useful for context.
 
+**If converting a PRD:** first check its state the same way: `<meta><status>` of `draft` (or `in-progress` in an older PRD) means it has open `<tbd>` items, so list them and ask whether to settle them first (`/ic:prd --resume <slug>`) or convert anyway. If `<implementation><status>` is `filed`, its features were already filed as GitHub issues: say so and ask before converting. Then:
+
+- **Read every feature file.** `prd.md` only lists each feature's name, summary and `file="features/<slug>.md"`. The description, acceptance criteria and dependencies live in those files, so read each linked file. Never convert from `prd.md` alone.
+- **Stories per feature.** Each must-have and should-have feature becomes one or more stories (split by the size rule below). Each story carries the feature's acceptance criteria that it satisfies. Every criterion must land in exactly one story.
+- **Could-haves** become stories only if the user asks. Ask once, listing them. Won't-haves (`<out-of-scope>`) never do.
+- **Order** stories so a feature's stories come after those of every feature in its `<depends-on>`, then must-haves before should-haves.
+- **Context.** Carry the PRD's `<tech-stack>` and any `<non-functional>` requirements into the stories they constrain. For a brownfield PRD, use `PROJECT.md` to name likely files in story descriptions.
+
 **After writing `prd.json`**, update the source CRD/PRD's own `<implementation>` block (see `/ic:crd`'s and `/ic:prd`'s schemas): set `<status>in-progress</status>` and `<ralph-branch>` to the `branchName` you picked. This is what lets `bin/ralph.sh` find its way back to the source doc at completion, and what `/ic:board` reads to show live progress — don't skip it.
 
 ---

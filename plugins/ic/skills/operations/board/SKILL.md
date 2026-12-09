@@ -19,7 +19,7 @@ One table: everything sitting in `<project-root>/docs/features/*`, at whatever s
 1. Find every `<project-root>/docs/features/{{slug}}/` directory.
 2. For each slug, report the **furthest-along** stage only. A slug that went idea → design → PRD shows as one PRD row, not three.
    - **`cr.md` present → CRD.** Show its type from `<meta><type>` (`feature-add`, `feature-modify`, `feature-remove`, `refactor`), and mark it `draft` when `<meta><status>` is `draft` (it has open TBD items). Read `<implementation>`: `status` (default `not-started` if the block is missing, i.e. an older CRD), `ralph-branch`, `pr-url` and `issues`.
-   - **`prd.md` present, no `cr.md` → PRD.** Read `<meta><status>` (whether the document is fully drafted), the TBD count from `what-next.md`, and `<implementation>` as for a CRD.
+   - **`prd.md` present, no `cr.md` → PRD.** Read `<meta><status>` (`draft` or `ready`; older PRDs use `in-progress` or `complete`), the number of items in its `<tbd>` (older PRDs keep them in `what-next.md`'s `<tbd-items>`), and `<implementation>` as for a CRD, including `issues`.
    - **`design.md` present, no `prd.md` or `cr.md` → Design.** Read the Mode (Quick, Deep or Grill) from its `**Mode**:` line.
    - **`idea.md` only → Idea.** Read its status (`raw`, `exploring`, `in-prd`, `in-crd`, `shipped`, `shelved`): the `status:` line in its frontmatter, or the `**Status**:` bullet in an older file.
 
@@ -31,7 +31,7 @@ One table: everything sitting in `<project-root>/docs/features/*`, at whatever s
    - If neither copy can be read, show `in progress (no prd.json found)`.
 
    A `<project-root>/prd.json` whose `sourceDoc` is missing or matches no slug (hand-written, or its doc was moved or deleted) is listed separately under "Untracked Ralph run". Don't force it into the table.
-4. **Filed issues**, for a CRD whose `<implementation><status>` is `filed`: read each issue in `<implementation><issues>` with `gh issue view <url> --json state,number` and show `issues #12 #13 (1/2 closed)`. Treat it as finished once every issue is closed. If `gh` can't check, show `filed`.
+4. **Filed issues**, for a CRD or PRD whose `<implementation><status>` is `filed`: read each issue in `<implementation><issues>` with `gh issue view <url> --json state,number` and show `issues #12 #13 (1/2 closed)`. Treat it as finished once every issue is closed. If `gh` can't check, show `filed`.
 5. **PR state**, for every item whose `<pr-url>` is set: run `gh pr view <pr-url> --json state,isDraft`, which only reads. Show `PR open` (or `PR draft`), `merged` or `PR closed`. If `gh` isn't installed, isn't logged in or fails, show `done` and add a one-line note that PR states couldn't be checked.
 6. **Last updated**, per slug: the date of the last commit to the folder, from `git log -1 --format=%cI -- docs/features/{{slug}}`. If the folder has uncommitted changes (`git status --porcelain -- <folder>`), or has never been committed, use the newest file modification time instead. For an idea, use its `updated` frontmatter date when that is newer. Sort the table by this date, most recent first.
 
@@ -42,7 +42,7 @@ These items are finished, so they're left out unless `--all` is given:
 - ideas whose status is `shipped` or `shelved`;
 - CRDs and PRDs whose PR has merged;
 - CRDs and PRDs with `<implementation><status>complete` and no `<pr-url>` (Ralph ran with `RALPH_SKIP_PR=1`);
-- CRDs filed as issues whose issues are all closed.
+- CRDs and PRDs filed as issues whose issues are all closed.
 
 Say how many were hidden, in one line under the table.
 
@@ -70,7 +70,7 @@ Untracked Ralph run: prd.json (branch ralph/old-experiment, 2/4 stories); no mat
 - **Ralph / PR column:**
   - `N/M stories` while Ralph is in progress;
   - the PR state once there's a `<pr-url>`;
-  - the issues and how many are closed, for a CRD filed for `/ic:factory`;
+  - the issues and how many are closed, for a CRD or PRD filed for `/ic:factory`;
   - `done` when complete with no PR, or when the PR couldn't be checked;
   - `—` when Ralph was never involved (`<implementation>` block absent or still `not-started`).
 - **Empty board:** if `docs/features/` doesn't exist or is empty, say so plainly and suggest `/ic:ideate` or `/ic:crd` to start something. Still show the inbox line if it applies.
