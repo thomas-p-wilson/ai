@@ -20,7 +20,7 @@ Plugin skills are namespaced by the plugin, so every skill is invoked as `/ic:<n
 curl -fsSL https://raw.githubusercontent.com/thomas-p-wilson/ai/master/install.sh | bash
 ```
 
-This clones the repo (or reuses the checkout, if you run `./install.sh` from one), adds it as a local marketplace, installs the `ic` plugin, creates the personal config directory `~/.local/claude/@intellect-collective/`, and installs a `ralph` command on `PATH`. Safe to re-run. Because the marketplace is a local folder, the plugin loads in place from `plugins/ic/`: after you edit a skill or pull the repo, start a new session (or run `/reload-plugins`) and the change is live.
+This clones the repo over HTTPS (or reuses the checkout, if you run `./install.sh` from one), adds it as a local marketplace, installs the `ic` plugin, creates the personal config directory `~/.local/claude/@intellect-collective/`, and installs a `ralph` command on `PATH` (unless a `ralph` that isn't its own is already there). It ends by checking the tools the skills need: `git`, `jq`, `timeout`, and `gh` with its login and `project` scope. Safe to re-run. `./install.sh --uninstall` (or `curl … | bash -s -- --uninstall`) removes the plugin, the marketplace and the `ralph` wrapper, and keeps your config and the checkout. Because the marketplace is a local folder, the plugin loads in place from `plugins/ic/`: after you edit a skill or pull the repo, start a new session (or run `/reload-plugins`) and the change is live.
 
 To install just the plugin by hand, without Ralph:
 
