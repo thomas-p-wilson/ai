@@ -73,7 +73,7 @@ A finished `prd.md` or `cr.md` can be handed to Ralph, a simple autonomous-agent
 
 ### Engineering — `plugins/ic/skills/engineering/`
 
-- **test-audit** (`engineering/audit/tests/`) — Finds low-value tests (re-asserting the source, duplicating stronger coverage, coupled to implementation, or keeping test-only production code alive), records evidence for each, and removes or consolidates them in small, validated batches using the project's own test commands.
+- **test-audit** (`engineering/audit/tests/`) — Finds low-value tests (re-asserting the source, duplicating stronger coverage, coupled to implementation, or keeping test-only production code alive), proves each redundant by breaking the code it covers in a throwaway worktree, and removes or consolidates them in small batches you approve first, validated with the project's own test commands. Uses test timings to tackle slow low-value tests first and any dead-code tool the project already has; keeps a personal ledger across rounds (`~/.local/claude/@intellect-collective/test-audit/`) so kept tests aren't re-judged; can file planned batches as issues for `/ic:factory`.
 
 ## Agents
 
