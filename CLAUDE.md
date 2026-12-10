@@ -4,9 +4,10 @@ This repo is a Claude Code plugin marketplace (`intellect-collective`) with one 
 
 ## Checks
 
-Run `tests/run.sh` before committing; CI runs the same script on every push and PR. Run one part with `tests/run.sh static|workflow|ralph|install`.
+Run `tests/run.sh` before committing; CI runs the same script on every push and PR. Run one part with `tests/run.sh static|workflow|hooks|ralph|install`.
 
 - **static:** shell syntax, shellcheck (when installed), JSON validity, `plugin.json`'s skills list against the skill folders, the README table against the skills, and `claude plugin validate`.
+- **hooks:** `claude plugin test plugins/ic`, which runs `plugins/ic/tests/*.test.tsx` against the engine's own test kit. Add a test for every behaviour change to the hooks module.
 - **workflow:** `tests/factory-workflow/`, which runs `factory-workflow.js` with a fake `agent()` (`harness.mjs`). Add a test for every behaviour change to the workflow. When the workflow calls a new kind of agent, teach the fake its label.
 - **ralph:** `tests/ralph/run.sh`, which runs `ralph.sh` in throwaway repos against a fake agent (`tests/ralph/bin/claude`) that follows a per-iteration plan. Add a scenario for every behaviour change to `ralph.sh`, and a fake action when you need a new kind of iteration.
 - **install:** `tests/install/run.sh`, with a fake `claude` and a throwaway `HOME`.
@@ -24,6 +25,7 @@ Conventional commits: `feat:`, `fix:`, `docs:`, `test:`, `chore:` and so on, wit
 - Skills, agents and the workflow must work in any repo: no paths, names or accounts from this one. Personal config lives in `~/.local/claude/@intellect-collective/<skill>/`, with a committed `config.example.json` beside the skill.
 - Workflow scripts are plain JavaScript run by the Workflow tool: no TypeScript, no filesystem or Node APIs, and no `Date.now()`, `Math.random()` or argless `new Date()` (they break resume). Pass anything like that in through `args`.
 - The factory agents (`ticket-implementer`, `pr-reviewer`, `pr-verdict`) are driven by `factory-workflow.js`, which writes their prompts. Change an agent's contract and the workflow's prompts and schemas together.
+- The factory card (`plugins/ic/hooks/`) reads each workflow agent's ticket and step from its `label` (`<step> #<ticket>`) and maps steps to phases in `hooks/model.ts`. Rename or add a label in `factory-workflow.js` and update `phaseOf` and its tests with it.
 
 ## Keeping things in sync
 

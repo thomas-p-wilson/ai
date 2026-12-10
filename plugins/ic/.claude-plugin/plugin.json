@@ -20,5 +20,6 @@
     "./skills/operations/triage",
     "./skills/specification/crd",
     "./skills/specification/prd"
-  ]
+  ],
+  "types": "./types/index.d.ts"
 }
