@@ -1,12 +1,12 @@
 ---
 name: factory
-description: Implement, review and merge the given tickets autonomously. One pipeline per ticket — implement in a worktree, open a PR, parallel adversarial reviews, fix findings, verdict, then merge or label for a human — driven by the repo's `.claude/tickets.json`. Pass ticket numbers as args, e.g. `/ic:factory 190 204`.
+description: Implement, review and merge the given tickets autonomously. One pipeline per ticket — implement in a worktree, open a PR, parallel adversarial reviews, fix findings, verdict, then merge or label for a human — driven by the repo's `.claude/tickets.json`. Pass ticket numbers as args, e.g. `/ic:factory 190 204`, optionally with `--allow <rules>` to waive escalation rules for the run.
 disable-model-invocation: true
 ---
 
 # Factory
 
-The user named the tickets in the args (e.g. `190 204` or `#190, #204`), optionally with `--local-checks N` to change how many agents may run local checks at once for this run. Running this skill is their opt-in to the multi-agent `ic:factory-workflow` workflow.
+The user named the tickets in the args (e.g. `190 204` or `#190, #204`), optionally with `--local-checks N` to change how many agents may run local checks at once for this run, and `--allow <rule>[,<rule>…]` (e.g. `--allow dependencies,migrations`) to waive those escalation rules for this run. Running this skill is their opt-in to the multi-agent `ic:factory-workflow` workflow.
 
 Everything specific to the repo (commands, board, review lenses, escalation rules, hooks, merge behaviour) comes from `.claude/tickets.json` at the repo root. `config.md` in this skill's folder documents every field and its default. Read the sections you need from it rather than guessing.
 
@@ -48,8 +48,9 @@ Then:
   A ticket that overlaps an open PR outside the run: say so, and recommend leaving it out until that PR merges.
 - **Merging is off** (`merge.enabled: false`) and `after` isn't empty: a ticket waits for its blockers to *merge*, so the tickets waiting on others won't start. Say so and suggest running them later.
 - **`after` would form a loop:** say which tickets and ask which dependency to drop. The workflow rejects loops.
+- **`--allow` names a rule that isn't in the config** (the defaults `ci`, `dependencies`, `migrations` plus `escalation.rules`, less any disabled), and the config has no `escalation.command` that might report it: say so and ask whether it's a typo. `ci` can't be waived, because a PR that edits CI can make its own checks pass: say so and leave it out.
 
-When nothing needs asking, don't ask. Say which tickets are starting, in what order, which ones wait on which, which are picked up from an existing PR, and what they'll unblock. Then go on. If `merge.enabled` is false, say that passing PRs will be labelled for merging rather than merged.
+When nothing needs asking, don't ask. Say which tickets are starting, in what order, which ones wait on which, which are picked up from an existing PR, and what they'll unblock. Then go on. If `merge.enabled` is false, say that passing PRs will be labelled for merging rather than merged. With `--allow`, say which rules are waived: PRs matching them can merge without the user, and each such PR gets a comment listing what was waived.
 
 ## 3. Run the workflow
 
@@ -62,12 +63,14 @@ Call the Workflow tool with `name: "ic:factory-workflow"` and these args, as rea
   "repo": { "name": "<nameWithOwner>", "defaultBranch": "<defaultBranchRef.name>" },
   "concurrency": { "localChecks": 3 },
   "after": { "204": [190] },
-  "resume": { "190": 312 }
+  "resume": { "190": 312 },
+  "escalation": { "allow": ["dependencies"] }
 }
 ```
 
 - `concurrency`: only when the user passed `--local-checks`. Otherwise the config's `concurrency.localChecks` applies (default 2).
 - `after` and `resume`: only when step 2 filled them. Keys are ticket numbers as strings.
+- `escalation`: only when the user passed `--allow`, with the rule names split on commas. Never add rules the user didn't name.
 
 Order `tickets` with blockers before the tickets that wait on them, then the user's order.
 
@@ -79,7 +82,7 @@ Otherwise it runs in the background. Tell the user it has started, which tickets
 
 ## 4. Report
 
-The workflow returns `{ results: [{ ticket, pr, outcome, summary, reasons, resumed, waitedFor, worktreeKept }] }`, where `outcome` is one of:
+The workflow returns `{ results: [{ ticket, pr, outcome, summary, reasons, resumed, waitedFor, waived, worktreeKept }] }`, where `outcome` is one of:
 
 - `merged`
 - `ready`: every check passed and the PR is labelled `merge.readyLabel` (merging is turned off)
@@ -93,7 +96,7 @@ Group the results by what the user has to do, leaving out empty groups:
 1. **Decide** (`needs-human`): ticket, PR link, and the reasons as bullets (escalation rules, unresolved blocking findings, unmet acceptance criteria, problems in commits after the review). Once they've dealt with a PR, `/ic:factory <ticket>` picks it up again: it re-reviews the PR as it is and can merge it.
 2. **Merge** (`ready`): ticket and PR link. Merging was off, so these are waiting for them.
 3. **Re-run** (`stopped`): ticket, PR link if any, and the summary in one line. Tickets that never started because of a blocker (`waitedFor`) go here too, with `/ic:factory <ticket>` to run them once the blocker is sorted out.
-4. **Merged**: ticket and PR link, on one line each. Mention resumed tickets (`resumed`) as picked up from an existing PR.
+4. **Merged**: ticket and PR link, on one line each. Mention resumed tickets (`resumed`) as picked up from an existing PR, and for any ticket with `waived` entries, the escalations that were waived (e.g. "waived: dependencies, changes package.json"), so the user can look them over later.
 
 Then:
 

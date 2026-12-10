@@ -11,6 +11,13 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/install-tests.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
+# What piped installs clone: a copy of this checkout on a branch. CI checks a
+# pull request out as a detached merge commit, and a clone of that is detached
+# too, so the installer's `git pull` would have no branch to pull.
+SOURCE="$WORK/source"
+git -c advice.detachedHead=false clone -q "$ROOT" "$SOURCE" && git -C "$SOURCE" switch -q -C main \
+  || { echo "couldn't make a source repo to clone from" >&2; exit 1; }
+
 PASS=0 FAIL=0
 FAILED=()
 CURRENT=""
@@ -23,7 +30,7 @@ fresh() {
 }
 # install [args...]: run this checkout's install.sh. Sets $OUT, $CODE and $CALLS.
 install() { run "$ROOT/install.sh" "$@"; }
-# piped [args...]: run install.sh as `curl ... | bash -s -- args`, cloning from this checkout.
+# piped [args...]: run install.sh as `curl ... | bash -s -- args`, cloning from $SOURCE.
 piped() { run_piped "$@"; }
 run() {
   : > "$T/state/calls"
@@ -32,7 +39,7 @@ run() {
 }
 run_piped() {
   : > "$T/state/calls"
-  OUT=$(HOME="$T/home" PATH="$HERE/bin:$T/home/.local/bin:$PATH" FAKE_STATE_DIR="$T/state" AI_SKILLS_REPO="$ROOT" \
+  OUT=$(HOME="$T/home" PATH="$HERE/bin:$T/home/.local/bin:$PATH" FAKE_STATE_DIR="$T/state" AI_SKILLS_REPO="$SOURCE" \
     bash -s -- "$@" < "$ROOT/install.sh" 2>&1)
   CODE=$?; CALLS=$(cat "$T/state/calls")
 }
@@ -97,7 +104,7 @@ exits 0; not_called "plugin uninstall"; not_called "plugin marketplace remove"
 fresh "piped install clones, then pulls"
 piped
 exits 0
-says "Cloning $ROOT to $T/home/.local/share/ai-skills"
+says "Cloning $SOURCE to $T/home/.local/share/ai-skills"
 check "cloned" test -f "$T/home/.local/share/ai-skills/bin/ralph.sh"
 called "plugin marketplace add $T/home/.local/share/ai-skills"
 ours "$T/home/.local/share/ai-skills"

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Runs every check in the repo: static checks, then the factory-workflow,
-# ralph.sh and install.sh suites. CI runs this; run it before committing.
+# hooks, ralph.sh and install.sh suites. CI runs this; run it before committing.
 #
-# Usage: tests/run.sh [static|workflow|ralph|install]...   (default: all)
+# Usage: tests/run.sh [static|workflow|hooks|ralph|install]...   (default: all)
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -47,12 +47,20 @@ $(diff <(echo "$listed") <(echo "$found") | sed 's/^/      /')"
   echo "done"
 }
 workflow() { step "factory-workflow"; node --test --test-reporter=spec tests/factory-workflow/*.test.mjs 2>&1 | grep -E '^([ℹ#] (tests|pass|fail)|✖)' ; [ "${PIPESTATUS[0]}" = 0 ] || fail "factory-workflow tests"; }
+hooks() {
+  step "hooks (the factory card)"
+  if command -v claude >/dev/null 2>&1; then
+    claude plugin test plugins/ic || fail "hooks tests (claude plugin test plugins/ic)"
+  else
+    echo "skip  claude isn't installed, so the hooks module wasn't tested"
+  fi
+}
 ralph() { step "ralph.sh"; tests/ralph/run.sh || fail "ralph.sh tests"; }
 install() { step "install.sh"; tests/install/run.sh || fail "install.sh tests"; }
 
-suites=("$@"); [ ${#suites[@]} -gt 0 ] || suites=(static workflow ralph install)
+suites=("$@"); [ ${#suites[@]} -gt 0 ] || suites=(static workflow hooks ralph install)
 for s in "${suites[@]}"; do
-  case $s in static|workflow|ralph|install) "$s" ;; *) echo "unknown suite '$s'" >&2; exit 2 ;; esac
+  case $s in static|workflow|hooks|ralph|install) "$s" ;; *) echo "unknown suite '$s'" >&2; exit 2 ;; esac
 done
 
 echo

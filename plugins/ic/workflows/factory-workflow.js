@@ -2,7 +2,7 @@ export const meta = {
   name: 'factory-workflow',
   description: 'Implement, review, fix and merge (or escalate) each chosen ticket, one pipeline per ticket, driven by the repo\'s .claude/tickets.json',
   whenToUse:
-    'Started by /ic:factory with args = { tickets: [12, 34], config: <.claude/tickets.json contents>, repo: { name: "owner/repo", defaultBranch: "main" }, concurrency?: { localChecks: 2 }, after?: { "34": [12] }, resume?: { "12": 88 } }',
+    'Started by /ic:factory with args = { tickets: [12, 34], config: <.claude/tickets.json contents>, repo: { name: "owner/repo", defaultBranch: "main" }, concurrency?: { localChecks: 2 }, after?: { "34": [12] }, resume?: { "12": 88 }, escalation?: { allow: ["dependencies"] } }',
   phases: [
     { title: 'Implement', detail: 'claim, worktree, branch, code, tests, PR, or pick up an existing PR (at most concurrency.localChecks at once, in ticket order, after the tickets each waits for have merged)' },
     { title: 'Review', detail: 'one adversarial reviewer per lens, posting to the PR' },
@@ -295,6 +295,32 @@ function resolveConfig(raw) {
 }
 
 const CFG = resolveConfig(args?.config)
+
+/**
+ * args.escalation.allow (from /ic:factory --allow): escalation rules waived for this run. A waived match doesn't stop
+ * the merge, but it is still reported. Rules that mean "the check couldn't run", and the ci rule (a PR that edits CI
+ * can make its own checks pass), can't be waived.
+ */
+const NEVER_WAIVED = ['ci', 'escalation-check', 'escalation-command']
+function resolveAllow() {
+  const raw = args?.escalation?.allow
+  if (raw == null) return []
+  const errors = []
+  if (!Array.isArray(raw) || raw.some(x => typeof x !== 'string' || !x.trim())) errors.push('escalation.allow must be an array of rule names')
+  else {
+    const known = CFG.escalation.rules.map(r => r.name)
+    for (const name of raw) {
+      if (NEVER_WAIVED.includes(name)) errors.push(`escalation.allow: "${name}" can't be waived`)
+      // With an escalation command, any rule name it reports can be waived, so unknown names are allowed.
+      else if (!known.includes(name) && !CFG.escalation.command) {
+        errors.push(`escalation.allow: "${name}" isn't an escalation rule (rules: ${known.join(', ') || 'none'})`)
+      }
+    }
+  }
+  if (errors.length > 0) throw new Error(`factory-workflow args are invalid:\n- ${errors.join('\n- ')}`)
+  return [...new Set(raw)]
+}
+const ALLOW = resolveAllow()
 
 // ---------------------------------------------------------------------------
 // Prompt building
@@ -718,7 +744,8 @@ function escalationsFrom(facts) {
 log(
   `${REPO} → ${BASE}. Lenses: ${CFG.lenses.map(l => l.key).join(', ')}. Board: ${CFG.board.type}. ` +
     `Merge: ${CFG.merge.enabled ? CFG.merge.method : `off (label ${CFG.merge.readyLabel})`}. ` +
-    `Local checks: at most ${CFG.localChecks} at once; tickets start in order ${tickets.map(t => `#${t}`).join(', ')}.`,
+    `Local checks: at most ${CFG.localChecks} at once; tickets start in order ${tickets.map(t => `#${t}`).join(', ')}.` +
+    (ALLOW.length ? ` Escalation rules waived for this run: ${ALLOW.join(', ')}.` : ''),
 )
 
 const CI_ATTEMPTS = 3
@@ -964,12 +991,15 @@ async function verdict(state) {
         { ...modelFor('verdict'), effort: 'low', phase: 'Verdict', label: `escalation facts #${ticket}`, schema: FACTS_SCHEMA },
       ),
   ])
-  const escalations = escalationsFrom(facts)
-  if (!decision) return { ...state, merge: false, reasons: ['The verdict agent failed before reporting.', ...escalations.map(e => `Escalation (${e.rule}): ${e.reason}`)] }
+  const matched = escalationsFrom(facts)
+  const escalations = matched.filter(e => !ALLOW.includes(e.rule))
+  const waived = matched.filter(e => ALLOW.includes(e.rule)).map(e => `${e.rule}: ${e.reason}`)
+  if (waived.length) log(`#${ticket}: escalation waived for this run: ${waived.join('; ')}`)
+  if (!decision) return { ...state, waived, merge: false, reasons: ['The verdict agent failed before reporting.', ...escalations.map(e => `Escalation (${e.rule}): ${e.reason}`)] }
   if (decision.rateLimited) log(`#${ticket}: verdict still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts`)
   const { merge, reasons } = gate(decision, escalations)
   if (state.missingLenses.length > 0) reasons.push(`Review lenses that never posted: ${state.missingLenses.join(', ')}`)
-  return { ...state, merge: merge && state.missingLenses.length === 0, reasons, verdict: decision, judgedHead: decision.head }
+  return { ...state, waived, merge: merge && state.missingLenses.length === 0, reasons, verdict: decision, judgedHead: decision.head }
 }
 
 // 5. Merge (serialised), mark ready, or escalate
@@ -985,7 +1015,9 @@ async function finish(state) {
       `PR #${pr} (issue #${ticket}) in ${REPO} passed every pipeline check. Merging is turned off for this repo, so do exactly this:\n` +
         `1. gh pr edit ${pr} ${ghRepo} --add-label ${CFG.merge.readyLabel}\n` +
         `2. Post one PR comment starting with "<!-- pipeline-verdict -->" and a "### Ready to merge" heading, saying CI is green, ` +
-        `every review lens posted, no blocking finding is unresolved and every acceptance criterion is met.\n` +
+        `every review lens posted, no blocking finding is unresolved and every acceptance criterion is met.` +
+        waivedNote(state) +
+        '\n' +
         `Do not merge, change code or move the board card. Return outcome "ready".`,
       { ...modelFor('merge'), phase: 'Merge', label: `mark ready #${ticket}`, schema: FINISH_SCHEMA },
     )
@@ -1008,6 +1040,13 @@ async function finish(state) {
       `for any reason that is not a rate limit (branch protection needs an approval, the head moved, anything else), ${needsHuman}, quoting gh's error.`,
     `gh issue view ${ticket} ${ghRepo} --json state: if it is still open, close it with a comment linking PR #${pr}.`,
   ]
+  if (state.waived?.length) {
+    steps.push(
+      `Once it has merged, post one PR comment starting with "<!-- pipeline-waived -->" and a "### Merged with escalations waived" ` +
+        `heading, saying these escalation rules matched but were waived for this run, as a bulleted list:\n` +
+        state.waived.map(w => `   - ${w}`).join('\n'),
+    )
+  }
   const b = CFG.board
   if (b.type === 'commands' && b.commands.done) steps.push(`Board: run ${code(fill(b.commands.done, { issue: ticket }))} from the worktree.`)
   if (b.type === 'commands' && b.commands.show) steps.push(`Board: run ${code(fill(b.commands.show, { issue: ticket }))} and report the card's status.`)
@@ -1035,6 +1074,12 @@ async function finish(state) {
   return { ...result, summary: `${result.summary} ${clean}`, worktreeKept: !/^Worktree removed\./.test(clean) }
 }
 
+/** For a PR comment: escalation matches waived for this run, which are worth recording even when they stopped nothing. */
+function waivedNote(state) {
+  if (!state.waived?.length) return ''
+  return `\nAlso add a short "Escalations waived for this run" list (these matched but were waived with --allow):\n` + state.waived.map(w => `- ${w}`).join('\n')
+}
+
 /**
  * Every needs-human outcome with a PR ends here, whichever stage stopped: label the PR and post the reasons in one
  * <!-- pipeline-verdict --> comment, which /ic:standup quotes as the decisions the user owes.
@@ -1048,6 +1093,7 @@ async function escalate(state) {
       `2. Post one PR comment (gh pr comment ${pr} --repo ${REPO} --body-file <file>) starting with "<!-- pipeline-verdict -->", ` +
       `a "### Needs human review" heading, and these reasons as a bulleted list, then one line on what decision is needed:\n` +
       reasons.map(r => `- ${r}`).join('\n') +
+      waivedNote(state) +
       `\nDo not change code, merge, or move the board card.`,
     { ...modelFor('merge'), effort: 'low', phase: 'Merge', label: `escalate #${ticket}`, schema: ESCALATE_SCHEMA },
   )
@@ -1065,7 +1111,10 @@ async function runTicket(n) {
     state = await implement(n)
     for (const stage of STAGES) {
       if (state.done) break
+      // stop() builds a fresh state, so carry the verdict's waived escalations through to the comment and result.
+      const { waived } = state
       state = await stage(state)
+      if (waived && !state.waived) state = { ...state, waived }
     }
     if (state.outcome === 'needs-human' && state.pr) state = await escalate(state)
     return state
@@ -1088,8 +1137,9 @@ return {
           reasons: r.reasons ?? [],
           resumed: !!RESUME[r.ticket],
           waitedFor: r.waitedFor ?? [],
+          waived: r.waived ?? [],
           worktreeKept: r.outcome === 'merged' ? !!r.worktreeKept : (r.worktree ?? r.pr != null),
         }
-      : { ...stop(tickets[i], RESUME[tickets[i]] ?? null, 'stopped', 'The pipeline crashed for this ticket.'), resumed: !!RESUME[tickets[i]], waitedFor: [], worktreeKept: true },
+      : { ...stop(tickets[i], RESUME[tickets[i]] ?? null, 'stopped', 'The pipeline crashed for this ticket.'), resumed: !!RESUME[tickets[i]], waitedFor: [], waived: [], worktreeKept: true },
   ),
 }

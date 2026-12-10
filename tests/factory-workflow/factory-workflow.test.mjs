@@ -116,6 +116,54 @@ test('CI that stays red after the fix rounds escalates; a flaky first run is fix
   assert.match(t[2].reasons.join(), /CI still failing after 3 CI runs/)
 })
 
+// --- Waived escalations (--allow) ---------------------------------------------
+
+test('a waived escalation rule no longer stops the merge, and is recorded', async () => {
+  const files = ['package.json', 'src/a.ts']
+  let { result } = await single({ files })
+  assert.equal(result.outcome, 'needs-human', 'without --allow, dependencies escalate')
+  let prompts
+  ;({ result, prompts } = await single({ files }, one({ escalation: { allow: ['dependencies'] } })))
+  assert.equal(result.outcome, 'merged')
+  assert.deepEqual(result.waived, ['dependencies: changes package.json'])
+  assert.match(prompts['merge #7'][0], /pipeline-waived[\s\S]*dependencies: changes package\.json/)
+})
+
+test('a waiver covers only the rules named', async () => {
+  const { result, prompts } = await single(
+    { files: ['package.json', 'db/migrations/001.sql'] },
+    one({ escalation: { allow: ['dependencies'] } }),
+  )
+  assert.equal(result.outcome, 'needs-human')
+  assert.match(result.reasons.join(), /Escalation \(migrations\)/)
+  assert.doesNotMatch(result.reasons.join(), /Escalation \(dependencies\)/)
+  assert.deepEqual(result.waived, ['dependencies: changes package.json'])
+  assert.match(prompts['escalate #7'][0], /Escalations waived for this run[\s\S]*package\.json/)
+})
+
+test('with merging off, the ready comment lists the waived escalations', async () => {
+  const { result, prompts } = await single(
+    { files: ['package.json'] },
+    one({ config: { merge: { enabled: false } }, escalation: { allow: ['dependencies'] } }),
+  )
+  assert.equal(result.outcome, 'ready')
+  assert.match(prompts['mark ready #7'][0], /Escalations waived for this run[\s\S]*package\.json/)
+})
+
+test('a clean run reports no waivers', async () => {
+  const { result, prompts } = await single({}, one({ escalation: { allow: ['dependencies'] } }))
+  assert.deepEqual(result.waived, [])
+  assert.ok(!prompts['merge #7'][0].includes('pipeline-waived'))
+})
+
+test('with an escalation command, a rule name only it reports can be waived', async () => {
+  const config = { escalation: { command: 'check {pr}' } }
+  const { result } = await single({}, one({ config, escalation: { allow: ['new-dependency'] } }))
+  // The fake facts agent doesn't run the command, so the PR still escalates for that, which can't be waived.
+  assert.equal(result.outcome, 'needs-human')
+  assert.match(result.reasons.join(), /Escalation \(escalation-command\)/)
+})
+
 // --- Ordering ------------------------------------------------------------------
 
 test('a dependent ticket starts only after the one it waits for merges', async () => {
@@ -169,6 +217,11 @@ for (const [name, args, message] of [
   ['a ticket listed twice', { tickets: [1, 1], repo, config: {} }, /listed twice/],
   ['a dependency cycle', { tickets: [1, 2, 3], repo, config: {}, after: { 1: [3], 2: [1], 3: [2] } }, /loop/],
   ['a dependency outside the run', { tickets: [1, 2], repo, config: {}, after: { 1: [9] } }, /isn't in this run/],
+  ['waiving the ci rule', { tickets: [1], repo, config: {}, escalation: { allow: ['ci'] } }, /"ci" can't be waived/],
+  ['waiving a failed escalation check', { tickets: [1], repo, config: {}, escalation: { allow: ['escalation-check'] } }, /can't be waived/],
+  ['waiving an unknown rule', { tickets: [1], repo, config: {}, escalation: { allow: ['deps'] } }, /"deps" isn't an escalation rule/],
+  ['waiving a disabled rule', { tickets: [1], repo, config: { escalation: { rules: [{ name: 'migrations', enabled: false }] } }, escalation: { allow: ['migrations'] } }, /isn't an escalation rule/],
+  ['a waiver list that is not an array', { tickets: [1], repo, config: {}, escalation: { allow: 'dependencies' } }, /must be an array of rule names/],
   ['a CI time limit out of range', { tickets: [1], repo, config: { ci: { timeoutMinutes: 2 } } }, /timeoutMinutes must be a whole number from 5 to 1440/],
 ]) {
   test(`rejects ${name}`, async () => {

@@ -273,6 +273,7 @@ How rules combine and match:
 - **Labels.** A `labels` rule matches labels on either the PR or its issue.
 - **Path patterns.** `**` matches any number of folders and `*` matches within one folder. A pattern with no `/` matches a file of that name at any depth.
 - **`command`.** This is for rules a path pattern can't express. For example, a `package.json` change that only touches `scripts` shouldn't count as a new dependency, so disable `dependencies` and let the command decide. It runs from the worktree with `{pr}` filled in, and must print `{"escalations": [{"rule": "…", "reason": "…"}]}`. It doesn't replace the rules: both apply. If the command fails, the PR escalates.
+- **Waiving rules for one run.** `/ic:factory 190 204 --allow dependencies,migrations` waives those rules for that run only, without changing this file. A waived match doesn't stop the merge, but it's recorded: the merged PR gets a `<!-- pipeline-waived -->` comment listing it, a PR that stops for another reason lists it in its verdict comment, and the run's report names it. `ci` can't be waived (a PR that edits CI can make its own checks pass), and neither can a failed escalation check or command. A name must be one of the rules above, unless there's a `command`, which may report rules of its own.
 
 ### `merge`
 
