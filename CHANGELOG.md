@@ -4,6 +4,12 @@ Changes to the `ic` plugin, Ralph (`bin/ralph.sh`) and `install.sh`. Versions ar
 
 ## Unreleased
 
+## 2.1.0 — 2026-12-09
+
+### Added
+
+- Factory: `--allow <rules>` waives escalation rules for one run, so matching PRs can merge without you. Waived matches are still listed in a PR comment and the run's report. `ci` and failed escalation checks can't be waived.
+
 ## 2.0.0 — 2026-12-09
 
 The first release since the repo became a plugin marketplace. It renames or removes some commands and changes Ralph's commit format, so it's a major version.
