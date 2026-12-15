@@ -2,13 +2,14 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { AgentRow, Run } from '../types'
-import { PHASES, dots, isFactoryAgent, parseLabel, phaseOf, runTotals, ticketsOf } from './model'
+import { PHASES, dots, isFactoryAgent, parseLabel, phaseOf, plannedTickets, runTotals, ticketsOf } from './model'
 
 const PANE = 'factory-card'
 // Change the tag when Run or AgentRow change shape: what an earlier version
 // stored outlives a reload, and the tag declines it.
 const runs = atom({ plugin: 'ic', key: 'runs' } as const, {}, { shape: 'runs-1' })
 const selected = atom({ plugin: 'ic', key: 'selected' } as const, null)
+const plans = atom({ plugin: 'ic', key: 'plans' } as const, {}, { shape: 'plans-1' })
 
 const MAX_RUNS = 20
 
@@ -25,6 +26,20 @@ function setAgent(list: Record<string, Run>, runId: string, fn: (a: AgentRow) =>
 }
 
 export const register: Register = on => {
+  // A factory run's tickets, in order, so the card can list the ones not started yet.
+  on('tool.call', { tool: 'Workflow' }, async ($, e, next) => {
+    if (isFactoryCall(e, undefined)) {
+      const tickets = plannedTickets(e)
+      if (tickets.length > 0) {
+        await update($, plans, list => {
+          const kept = Object.entries({ ...list, [e.tool_use_id]: tickets })
+          return Object.fromEntries(kept.slice(-MAX_RUNS))
+        })
+      }
+    }
+    return next(e)
+  })
+
   // Every agent a workflow script starts: name it by its label and note it running.
   on('agent.spawn', async ($, e, next) => {
     const wf = e.workflow
@@ -100,8 +115,10 @@ export const register: Register = on => {
 
     const row = await next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
+    const planned = plannedTickets(e.props.input)
+    const tickets = ticketsOf(run, planned.length > 0 ? planned : (await read($, plans))[e.props.tool_use_id])
 
-    if (!run || run.agents.length === 0) {
+    if (tickets.length === 0) {
       return (
         <Box flexDirection="column">
           {row}
@@ -110,9 +127,8 @@ export const register: Register = on => {
       )
     }
 
-    const tickets = ticketsOf(run)
-    const t = runTotals(run)
-    const runId = run.runId
+    const t = run ? runTotals(run) : { agents: 0, running: 0, failed: 0 }
+    const runId = run?.runId
 
     return (
       <Box flexDirection="column">
@@ -122,11 +138,16 @@ export const register: Register = on => {
             <Text bold>Factory</Text>
             <Text dimColor>
               {' '}· {tickets.length} ticket{tickets.length === 1 ? '' : 's'} · {t.agents} agents
-              {t.running ? ` · ${t.running} running` : ' · idle'}
+              {t.running ? ` · ${t.running} running` : t.agents ? ' · idle' : ' · starting'}
               {t.failed ? ` · ${t.failed} failed` : ''}
             </Text>
           </Text>
-          {tickets.map(k => (
+          {tickets.map(k =>
+            k.queued ? (
+              <Text>
+                <Text bold>#{k.ticket}</Text> <Text dimColor>{dots(k)}</Text>
+              </Text>
+            ) : (
             <Text>
               <Text bold>#{k.ticket}</Text>{' '}
               <Text color={k.outcome === 'needs human' ? 'warning' : k.outcome ? 'success' : 'claude'}>{dots(k)}</Text>{' '}
@@ -136,7 +157,9 @@ export const register: Register = on => {
                 {k.failed ? ` · ${k.failed} failed` : ''}
               </Text>
             </Text>
-          ))}
+            ),
+          )}
+          {runId && (
           <Box>
             <Button
               key={`open-${runId}`}
@@ -148,6 +171,7 @@ export const register: Register = on => {
               }}
             />
           </Box>
+          )}
         </Box>
       </Box>
     )
@@ -165,14 +189,14 @@ export const register: Register = on => {
       return <Text dimColor>No factory run in this session yet.</Text>
     }
 
-    const tickets = ticketsOf(run)
+    const tickets = ticketsOf(run, (await read($, plans))[run.toolUseId])
     return (
       <Box flexDirection="column">
         <Text dimColor>{run.runId} · phases: {PHASES.join(' → ')}</Text>
         {tickets.map(k => (
           <Box flexDirection="column" marginTop={1}>
             <Text>
-              <Text bold>#{k.ticket}</Text> {dots(k)} {k.outcome ?? k.phase}
+              <Text bold>#{k.ticket}</Text> {dots(k)} {k.queued ? '' : (k.outcome ?? k.phase)}
             </Text>
             {run.agents
               .filter(a => a.ticket === k.ticket)

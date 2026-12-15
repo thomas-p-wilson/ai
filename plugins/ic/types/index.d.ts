@@ -24,6 +24,8 @@ declare module 'claude-code' {
     ic: {
       runs: Shaped<Record<string, Run>>
       selected: string | null
+      /** Each factory Workflow call's tickets, in order, keyed by its tool_use_id. */
+      plans: Shaped<Record<string, string[]>>
     }
   }
 }

@@ -4,6 +4,10 @@ Changes to the `ic` plugin, Ralph (`bin/ralph.sh`) and `install.sh`. Versions ar
 
 ## Unreleased
 
+### Changed
+
+- Factory card: lists every ticket of the run in implementation order from the start, with five grey dots for those that haven't started yet. The Details pane does the same.
+
 ## 2.1.0 — 2026-12-09
 
 ### Added
