@@ -283,7 +283,7 @@ How rules combine and match:
 
 - `method` is `squash`, `merge` or `rebase`.
 - With `enabled: false`, a PR that passes every check gets `readyLabel` and a comment instead of being merged. This is a safer way to start on a new repo.
-- PRs that need a human always get `humanLabel` and one `<!-- pipeline-verdict -->` comment listing why, whichever stage stopped them: the implementer or fix agent stopping, CI not finishing, the verdict, or a failed merge (a conflict, branch protection asking for an approval).
+- PRs that need a human always get `humanLabel` and one `<!-- pipeline-verdict -->` comment listing why, whichever stage stopped them: the implementer or fix agent stopping, CI not finishing, the verdict, or a failed merge (branch protection asking for an approval). A merge conflict with the default branch goes to a human only when the implementer can't resolve it, or it is still there after two rounds of resolving and re-reviewing.
 - The merge is pinned to the commit the verdict judged (`gh pr merge --match-head-commit`). If anything but GitHub's own update from the default branch lands after the verdict, the PR goes to a human instead.
 - The defaults are the values shown above.
 

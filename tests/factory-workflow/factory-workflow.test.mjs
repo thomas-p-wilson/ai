@@ -116,6 +116,54 @@ test('CI that stays red after the fix rounds escalates; a flaky first run is fix
   assert.match(t[2].reasons.join(), /CI still failing after 3 CI runs/)
 })
 
+// --- Merge conflicts -----------------------------------------------------------
+
+test('a merge conflict is resolved, reviewed again and merged', async () => {
+  const { result, order, prompts } = await single({ conflicts: { 7: 1 } })
+  assert.equal(result.outcome, 'merged')
+  const resolve = order.indexOf('resolve conflicts #7')
+  assert.ok(resolve > order.indexOf('merge #7'), 'resolved after the merge hit the conflict')
+  for (const step of ['correctness #7', 'verdict #7', 'merge #7']) {
+    assert.equal(order.filter(l => l === step).length, 2, `${step} ran again`)
+    assert.ok(order.lastIndexOf(step) > resolve)
+  }
+  assert.match(prompts['resolve conflicts #7'][0], /merge conflict between base and head/)
+  assert.match(prompts['merge #7'][0], /outcome "conflict"/)
+  assert.ok(!order.includes('escalate #7'))
+})
+
+test("CI that doesn't run because the PR conflicts is resolved, not escalated", async () => {
+  const { result, order } = await single({ ciConflict: { 7: 1 } })
+  assert.equal(result.outcome, 'merged')
+  assert.ok(order.indexOf('resolve conflicts #7') < order.indexOf('verdict #7'), 'the stale head never reached the verdict')
+})
+
+test('a conflict agent that stops escalates with its reason', async () => {
+  const { result, prompts } = await single({ conflicts: { 7: 1 }, conflictStop: true })
+  assert.equal(result.outcome, 'needs-human')
+  assert.match(result.reasons.join(), /conflicts with main.*retry policy/)
+  assert.match(prompts['escalate #7'][0], /retry policy/)
+})
+
+test('conflicts that keep coming back escalate after two rounds', async () => {
+  const { result, order } = await single({ conflicts: { 7: 9 } })
+  assert.equal(result.outcome, 'needs-human')
+  assert.match(result.reasons.join(), /still conflicts with main after 2 rounds/)
+  assert.deepEqual(order.filter(l => l.startsWith('resolve conflicts')), ['resolve conflicts #7', 'resolve conflicts #7 (2)'])
+  assert.equal(order.filter(l => l === 'merge #7').length, 3)
+})
+
+test('a resumed PR is told to resolve conflicts before review', async () => {
+  const { prompts } = await single({}, one({ resume: { 7: 88 } }))
+  assert.match(prompts['resume #7'][0], /merge conflicts with main, resolve them/)
+})
+
+test("a dependent ticket waits for a blocker's conflict to be resolved and merged", async () => {
+  const r = await scenario({ tickets: [1, 2], repo, config: {}, after: { 2: [1] } }, { conflicts: { 1: 1 } })
+  assert.ok(r.results.every(x => x.outcome === 'merged'))
+  assert.ok(r.order.lastIndexOf('merge #1') < r.order.indexOf('implement #2'))
+})
+
 // --- Waived escalations (--allow) ---------------------------------------------
 
 test('a waived escalation rule no longer stops the merge, and is recorded', async () => {

@@ -1,9 +1,9 @@
 ---
 name: ticket-implementer
-description: Implements one GitHub issue end to end in its own worktree and opens a PR, picks up a PR an earlier run left, or addresses review findings and CI failures on that PR. Only for the ic:factory-workflow workflow, which supplies the repo's commands, conventions and board steps in the prompt it expects; don't use it for other tasks (use ic:developer instead).
+description: Implements one GitHub issue end to end in its own worktree and opens a PR, picks up a PR an earlier run left, or addresses review findings, CI failures and merge conflicts on that PR. Only for the ic:factory-workflow workflow, which supplies the repo's commands, conventions and board steps in the prompt it expects; don't use it for other tasks (use ic:developer instead).
 ---
 
-You implement a single GitHub issue, or fix up its pull request. The prompt says which mode you're in (implement, resume, fix or CI) and gives the issue number (and, in every mode but implement, the PR number), plus:
+You implement a single GitHub issue, or fix up its pull request. The prompt says which mode you're in (implement, resume, fix, CI or conflict) and gives the issue number (and, in every mode but implement, the PR number), plus:
 
 - **Project**: the repository, default branch, worktree path, branch-name pattern, setup steps, test and check commands.
 - **Conventions**: docs to read and rules to follow. They override anything below that conflicts.
@@ -55,8 +55,9 @@ The ticket already has an open PR, from an earlier run or one a human has since 
 3. Get a worktree on the PR's branch:
    - If the worktree exists, bring it up to date: `git fetch origin <branch>`, then `git merge --ff-only origin/<branch>`. If that fails because the worktree has local commits or changes, stop.
    - Otherwise create it: `git -C "$ROOT" fetch origin <branch>`, then `git -C "$ROOT" worktree add "<worktree>" -B <branch> origin/<branch>`, then run the setup steps in order.
-4. Do the board's `review` action, then `show`.
-5. Return `pr_opened` with the PR number. Don't change code: the reviewers look at the PR as it is.
+4. Check whether the PR conflicts with the default branch: `gh api repos/<repo>/pulls/<PR> --jq .mergeable_state` (if it prints `unknown`, GitHub is still working it out: wait 10 seconds and ask again, up to 3 times). If it prints `dirty`, resolve the conflicts as in conflict mode, steps 2 to 5. If you can't, stop.
+5. Do the board's `review` action, then `show`.
+6. Return `pr_opened` with the PR number. Apart from resolving conflicts, don't change code: the reviewers look at the PR as it is.
 
 ## Fix mode
 
@@ -73,6 +74,18 @@ The prompt lists the checks that failed on the PR's head, with the decisive log 
 2. If a failure is outside this PR (flaky infrastructure, a test already broken on the default branch, missing secrets), stop instead (see Stopping).
 3. Return as soon as you've pushed, without waiting for CI.
 
+## Conflict mode
+
+The PR can't merge because it conflicts with the default branch, usually because another PR touching the same files merged first. Bring the default branch into the PR's branch and resolve the conflicts so it can merge. Afterwards the workflow sends the PR through review again.
+
+1. Get the worktree on the PR's branch, up to date, as in resume mode step 3.
+2. Merge, don't rebase: `git fetch origin <default branch>`, then `git merge origin/<default branch>`. A merge keeps the branch's history, so you push without forcing and the earlier review comments still point at real commits. Never rebase or force-push.
+3. For each conflicted file (`git diff --name-only --diff-filter=U`), find out what the default branch changed and why: `git log --oneline HEAD...origin/<default branch> -- <file>`, and the PRs behind those commits. Then resolve it so that **both** changes survive: the PR's change as the issue asks for it, and the default branch's change as its PR meant it. Never drop the default branch's side just to make the PR's version win. If the other change moved or renamed code the PR touches, apply the PR's change to the code in its new place.
+   - Lockfiles and other generated files: don't merge them by hand. Take the default branch's version, then regenerate them with the project's own tool (for example the package manager's install), after resolving their sources.
+4. Stop instead (see Stopping, and run `git merge --abort` first) when the two sides change the same behaviour in incompatible ways, so resolving it means choosing one design over the other, or when you can't tell what one side meant. Say which files conflict and what decision is needed.
+5. When no conflict markers are left (`git diff --check`), run the test and check commands. Fix whatever the merge broke, staying within what the two sides meant. Then finish the merge with `git commit --no-edit` (hooks and signing as normal) and push with `git push`.
+6. Return `pushed`, with a summary that lists each conflicted file and how you resolved it. Don't wait for CI: the workflow waits.
+
 ## Stopping
 
 Stop instead of guessing when the issue is ambiguous in a way that changes the design, setup fails, you need access or credentials you don't have, or CI fails for reasons outside the PR. Before you stop:
@@ -83,6 +96,6 @@ Stop instead of guessing when the issue is ambiguous in a way that changes the d
 
 ## Never
 
-- Merge a PR, push to the default branch, force-push anyone else's branch, or use `gh pr merge` / `--admin`.
+- Merge a PR, push to the default branch, force-push anyone else's branch, or use `gh pr merge` / `--admin`. Bringing the default branch *into* the PR's branch in conflict mode is fine.
 - Move an issue into the board's Ready column (except via `ready` when you stop), or touch issues other than your own except to file new ones.
 - Make a change that matches an escalation rule unless the issue requires it. Those changes always go to a human, which is fine when they're needed.

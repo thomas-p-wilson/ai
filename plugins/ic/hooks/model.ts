@@ -28,9 +28,9 @@ export function parseLabel(
 export function phaseOf(step: string, subagentType: string): Phase {
   const s = step.toLowerCase()
   if (/^(implement|resume)\b/.test(s) || /ticket-implementer$/.test(subagentType)) {
-    return /^(fix|ci)\b/.test(s) ? 'Fix' : 'Implement'
+    return /^(fix|ci|resolve conflicts)\b/.test(s) ? 'Fix' : 'Implement'
   }
-  if (/^(fix|ci)\b/.test(s)) return 'Fix'
+  if (/^(fix|ci|resolve conflicts)\b/.test(s)) return 'Fix'
   if (/^(verdict|escalation facts)\b/.test(s) || /pr-verdict$/.test(subagentType)) return 'Verdict'
   if (/^(merge|mark ready|escalate|clean up)\b/.test(s)) return 'Merge'
   return 'Review'
@@ -48,17 +48,39 @@ export type TicketView = {
   failed: number
   outcome?: 'merged' | 'ready' | 'needs human'
   current: string
+  /** No agent has started for it yet. */
+  queued?: boolean
 }
 
-/** Each ticket's stage, in the order its first agent started. */
-export function ticketsOf(run: Run): TicketView[] {
-  const byTicket = new Map<string, AgentRow[]>()
-  for (const a of run.agents) {
+/** The run's tickets as the Workflow call listed them (`args.tickets`), in the order they start. */
+export function plannedTickets(input: unknown): string[] {
+  let args = (input as { args?: unknown } | null)?.args
+  if (typeof args === 'string') {
+    try {
+      args = JSON.parse(args)
+    } catch {
+      return []
+    }
+  }
+  const list = Array.isArray(args) ? args : (args as { tickets?: unknown } | null)?.tickets
+  return Array.isArray(list) ? list.map(t => String(t)).filter(t => /^\d+$/.test(t)) : []
+}
+
+/**
+ * Every ticket: the planned ones in their implementation order (those with no
+ * agent yet queued), then any others in the order their first agent started.
+ */
+export function ticketsOf(run: Run | undefined, planned: readonly string[] = []): TicketView[] {
+  const byTicket = new Map<string, AgentRow[]>(planned.map(t => [t, []]))
+  for (const a of run?.agents ?? []) {
     const list = byTicket.get(a.ticket) ?? []
     list.push(a)
     byTicket.set(a.ticket, list)
   }
-  return [...byTicket.entries()].map(([ticket, agents]) => {
+  return [...byTicket.entries()].map(([ticket, agents]): TicketView => {
+    if (agents.length === 0) {
+      return { ticket, phase: 'Implement', running: 0, done: 0, failed: 0, current: 'queued', queued: true }
+    }
     const latest = agents.reduce((a, b) => (b.index > a.index ? b : a))
     const count = (s: AgentStatus) => agents.filter(a => a.status === s).length
     const doneStep = (re: RegExp) => agents.some(a => a.status === 'done' && re.test(a.step))
@@ -84,6 +106,7 @@ export function ticketsOf(run: Run): TicketView[] {
 
 /** Five marks, one per phase: past ones full, the current one ringed while it runs. */
 export function dots(t: TicketView): string {
+  if (t.queued) return PHASES.map(() => '○').join('')
   const at = PHASES.indexOf(t.phase)
   const finished = t.outcome !== undefined && t.running === 0
   return PHASES.map((_, i) =>

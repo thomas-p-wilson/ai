@@ -534,6 +534,10 @@ const CI_SCHEMA = {
       type: 'boolean',
       description: 'True when no check ever appeared on the current head, or checks were still pending at the time limit. Not true for a check that failed.',
     },
+    conflicting: {
+      type: 'boolean',
+      description: "Only when stuck: true when the PR has merge conflicts with its base (mergeable_state is dirty), which stops CI from running",
+    },
     failures: {
       type: 'array',
       items: {
@@ -620,8 +624,11 @@ const ESCALATE_SCHEMA = {
 const FINISH_SCHEMA = {
   type: 'object',
   properties: {
-    outcome: { type: 'string', enum: ['merged', 'ready', 'needs-human'] },
-    summary: { type: 'string', description: 'What happened; for needs-human, why it could not merge, as a sentence a human can act on' },
+    outcome: { type: 'string', enum: ['merged', 'ready', 'needs-human', 'conflict'] },
+    summary: {
+      type: 'string',
+      description: 'What happened; for needs-human, why it could not merge, as a sentence a human can act on; for conflict, what GitHub reported',
+    },
     rateLimited: {
       type: 'boolean',
       description:
@@ -749,6 +756,8 @@ log(
 )
 
 const CI_ATTEMPTS = 3
+/** How many times one ticket's merge conflicts are resolved (each followed by a fresh review) before it goes to a human. */
+const CONFLICT_ROUNDS = 2
 
 /** After a merge: teardown hooks (local, so limited) then worktree removal. Returns a line for the summary. */
 async function cleanup(ticket, pr) {
@@ -806,6 +815,7 @@ async function implement(n) {
     agent(
       resumePr
         ? `Resume mode. Issue #${n}, PR #${resumePr}. Pick up the existing PR, following your instructions. ` +
+            `If it has merge conflicts with ${BASE}, resolve them as in conflict mode before you return. ` +
             `Remove these labels from the PR if it has them: ${code(CFG.merge.humanLabel)}, ${code(CFG.merge.readyLabel)}.\n\n` +
             `${projectSection(n, { withSetup: true })}\n\n${boardSection(n, ['review', 'show'])}\n\nIf you stop, say why in your summary, as a sentence a human can act on: the workflow labels the PR and posts your reason for a human.`
         : `Implement mode. Issue #${n}. Implement the issue and open a PR, following your instructions.\n\n` +
@@ -931,13 +941,19 @@ async function fix(state) {
         `1. ${CI_WAIT.replace('<PR>', pr)}\n` +
         `2. If every check passed (skipped counts as passed), return green true and no failures.\n` +
         `3. If no check appeared, or checks were still pending at the time limit, return green false and stuck true, with each ` +
-        `pending check (or "no checks") as a failure.\n` +
+        `pending check (or "no checks") as a failure. Then run gh api repos/${REPO}/pulls/${pr} --jq .mergeable_state ` +
+        `(if it prints unknown, wait 10 seconds and run it again, up to 3 times) and set conflicting true only if it printed dirty.\n` +
         `4. Otherwise return green false and, for each failing check, its name and a short summary of why it failed: ` +
         `read gh run view <run-id> --repo ${REPO} --log-failed and quote the decisive lines (error, failing test, file:line).`,
       { ...modelFor('fix'), effort: 'low', phase: 'Fix', label: `ci #${ticket}${round > 1 ? ` (${round})` : ''}`, schema: CI_SCHEMA },
     )
     // If CI couldn't be read, carry on: the verdict checks CI itself and blocks unless it is green.
     if (!ci || ci.rateLimited || ci.green) return { ...state, fix: summaries.join(' ') }
+    if (ci.stuck && ci.conflicting) {
+      // GitHub doesn't run pull_request checks on a PR that conflicts with its base: resolve the conflict, not the code.
+      log(`#${ticket}: CI didn't run because PR #${pr} conflicts with ${BASE}`)
+      return { ...state, conflict: `CI didn't run on PR #${pr} because it has merge conflicts with ${BASE}.` }
+    }
     if (ci.stuck) {
       // No checks, or checks that never finish: a code fix won't help.
       const why = ci.failures.map(f => `${f.name}: ${f.summary}`).join('; ') || 'no checks finished'
@@ -1031,13 +1047,16 @@ async function finish(state) {
       `else, ${needsHuman}: new commits arrived after the verdict (say the new head).`,
     `Update the branch if it is behind ${BASE}: gh api -X PUT repos/${REPO}/pulls/${pr}/update-branch -f expected_head_sha=${judged} ` +
       `(HTTP 202 means accepted; it can take a few seconds to show up in gh pr view ${pr} ${ghRepo} --json headRefOid). ` +
-      `If it fails with HTTP 422 (a merge conflict, or the head moved), or any other failure that is not a rate limit, ${needsHuman}. ` +
+      `If it fails with HTTP 422 because of a merge conflict (the message says so, or gh api repos/${REPO}/pulls/${pr} --jq ` +
+      `.mergeable_state prints dirty), return outcome "conflict" with GitHub's message in summary, and change nothing: the ` +
+      `workflow resolves it. If it fails any other way (the head moved, anything else) that is not a rate limit, ${needsHuman}. ` +
       `After an update, confirm GitHub made the new head: gh api repos/${REPO}/commits/<new head> --jq '[.parents[].sha]' must ` +
       `include ${judged}; if it doesn't, ${needsHuman}. If the branch is not behind, skip this step.`,
     `Wait for CI on the current head: ${CI_WAIT.replace('<PR>', pr)} If any check fails or isn't green, ${needsHuman}, naming the check.`,
     `gh pr merge ${pr} ${ghRepo} --${CFG.merge.method} --match-head-commit <the current head>${CFG.merge.deleteBranch ? ' --delete-branch' : ''}. ` +
       `The current head is ${judged}, or the update commit you confirmed in step 2. Never use --admin or --auto. If the merge fails ` +
-      `for any reason that is not a rate limit (branch protection needs an approval, the head moved, anything else), ${needsHuman}, quoting gh's error.`,
+      `because of a merge conflict, return outcome "conflict" as in step 2. If it fails for any other reason that is not a rate ` +
+      `limit (branch protection needs an approval, the head moved, anything else), ${needsHuman}, quoting gh's error.`,
     `gh issue view ${ticket} ${ghRepo} --json state: if it is still open, close it with a comment linking PR #${pr}.`,
   ]
   if (state.waived?.length) {
@@ -1061,6 +1080,10 @@ async function finish(state) {
       { ...modelFor('merge'), phase: 'Merge', label: `merge #${ticket}`, schema: FINISH_SCHEMA },
     )
     if (!done) return stop(ticket, pr, 'needs-human', 'The merge agent failed before reporting; check whether the PR merged.')
+    if (done.outcome === 'conflict') {
+      log(`#${ticket}: PR #${pr} conflicts with ${BASE}`)
+      return { ...state, conflict: done.summary }
+    }
     if (done.rateLimited && done.outcome !== 'merged') {
       return stop(ticket, pr, 'needs-human', `Still rate limited after ${RATE_LIMIT_ATTEMPTS} attempts; the PR was not merged. Re-run the merge later. ${done.summary}`)
     }
@@ -1102,6 +1125,36 @@ async function escalate(state) {
   return { ...state, reasons, summary: ok ? state.summary : `${state.summary} Labelling or commenting PR #${pr} may have failed; check it.` }
 }
 
+/**
+ * A PR that conflicts with the default branch: the implementer merges the default branch in, resolves the conflicts and
+ * pushes. The merge commit changes the PR, so the ticket goes back through review, fix and verdict before merging.
+ */
+async function resolveConflicts(state, round) {
+  const { ticket, pr, conflict } = state
+  const result = await local(PRIORITY.fix, () =>
+    agent(
+      `Conflict mode. Issue #${ticket}, PR #${pr}. The PR can't merge because it conflicts with ${BASE}. What GitHub reported: ` +
+        `${conflict}\nMerge ${BASE} into the PR's branch, resolve the conflicts, and push, following your instructions.\n\n` +
+        `${projectSection(ticket, { withSetup: true })}\n\n${escalationSummary()}\n\n` +
+        `Push and return; don't wait for CI, the workflow does. If you stop, say why in your summary, as a sentence a human can ` +
+        `act on: the workflow labels the PR and posts your reason for a human.`,
+      {
+        agentType: `${NS}ticket-implementer`,
+        ...modelFor('fix'),
+        phase: 'Fix',
+        label: round === 1 ? `resolve conflicts #${ticket}` : `resolve conflicts #${ticket} (${round})`,
+        schema: FIX_SCHEMA,
+      },
+    ),
+  )
+  if (!result || result.outcome === 'stopped') {
+    return stop(ticket, pr, 'needs-human', `PR #${pr} conflicts with ${BASE}. ${result?.summary ?? 'The conflict agent failed before reporting.'}`)
+  }
+  log(`#${ticket}: merged ${BASE} into PR #${pr} and resolved the conflicts; reviewing it again`)
+  // A fresh state: the earlier review, fix and verdict were for a head that no longer is the PR's.
+  return { ticket, pr, implementation: state.implementation, resumed: state.resumed }
+}
+
 const STAGES = [review, fix, verdict, finish]
 
 /** One ticket's whole chain. Tickets run alongside each other; the local-checks limiter and args.after order them. */
@@ -1109,12 +1162,20 @@ async function runTicket(n) {
   let state = null
   try {
     state = await implement(n)
-    for (const stage of STAGES) {
-      if (state.done) break
-      // stop() builds a fresh state, so carry the verdict's waived escalations through to the comment and result.
-      const { waived } = state
-      state = await stage(state)
-      if (waived && !state.waived) state = { ...state, waived }
+    for (let round = 1; !state.done; round++) {
+      for (const stage of STAGES) {
+        if (state.done || state.conflict) break
+        // stop() builds a fresh state, so carry the verdict's waived escalations through to the comment and result.
+        const { waived } = state
+        state = await stage(state)
+        if (waived && !state.waived) state = { ...state, waived }
+      }
+      if (!state.conflict) break
+      if (round > CONFLICT_ROUNDS) {
+        state = stop(n, state.pr, 'needs-human', `PR #${state.pr} still conflicts with ${BASE} after ${CONFLICT_ROUNDS} rounds of resolving it: ${state.conflict}`)
+        break
+      }
+      state = await resolveConflicts(state, round)
     }
     if (state.outcome === 'needs-human' && state.pr) state = await escalate(state)
     return state
