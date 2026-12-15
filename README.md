@@ -129,10 +129,10 @@ Skills that need to know who you are keep their config in `~/.local/claude/@inte
 
   It never pushes unless you ask.
 - **factory** — Implements, reviews and merges the given tickets autonomously (`/ic:factory 190 204`) via the `ic:factory-workflow` workflow. It's user-invoked only, since it merges.
-  - **The pipeline:** one per ticket, each in its own worktree. Claim → implement → one adversarial reviewer per lens → fix → wait for CI, re-fixing on failure → verdict, which also reviews any commits made after the review → a serialised merge of exactly the commit the verdict judged → cleanup.
-  - **Escalation:** whatever stage stops a PR (the implementer, a fix, CI that never finishes, the verdict, a failed merge), the PR gets a `needs-human` label and one comment listing why.
+  - **The pipeline:** one per ticket, each in its own worktree. Claim → implement → one adversarial reviewer per lens → fix → wait for CI, re-fixing on failure → verdict, which also reviews any commits made after the review → a serialised merge of exactly the commit the verdict judged → cleanup. A merge conflict sends the ticket back through review once the implementer has resolved it.
+  - **Escalation:** whatever stage stops a PR (the implementer, a fix, a conflict it couldn't resolve, CI that never finishes, the verdict, a failed merge), the PR gets a `needs-human` label and one comment listing why.
   - **Retries and limits:** a review lens that fails to post is re-run once. Every CI wait has a time limit (`ci.timeoutMinutes`, default 60).
-  - **Batches:** any number of tickets can go in one run, and they start in order. A ticket blocked by, or overlapping, another in the run waits for it to merge. A ticket that already has an open PR (from an earlier run, or a `needs-human` PR you've dealt with) is picked up at review instead of being implemented again.
+  - **Batches:** any number of tickets can go in one run, and they start in order. A ticket blocked by another in the run waits for it to merge. Tickets that touch the same files run side by side; merges are serialised and each branch is updated first. A PR that conflicts with the default branch (at merge, or because CI won't run on it) goes back to the implementer to resolve, then through review again; one that still conflicts after two rounds goes to you. A ticket that already has an open PR (from an earlier run, or a `needs-human` PR you've dealt with) is picked up at review instead of being implemented again.
   - **Concurrency:** at most `concurrency.localChecks` (default 2) agents run local installs, tests or git hooks at once; `--local-checks N` overrides it per run. Reviews, CI waits and merges run alongside them.
   - **Waiving escalation:** `--allow dependencies,migrations` lets PRs matching those escalation rules merge without you for that run only. Each waiver is still recorded in a PR comment and the run's report. `ci` and failed escalation checks can't be waived.
   - **The card:** under each run's Workflow row, a card lists every ticket, in implementation order, with five dots for its phase (implement, review, fix, verdict, merge), its current step, and merged, ready or needs human once it ends. A ticket that hasn't started yet shows five grey dots. **Details ›** (or `/factory-card`) opens a pane with every agent of the run. It follows the run's agents as they start and finish, and reads each one's ticket and step from its label (`implement #12`), so it needs a Claude Code version with function hooks.
@@ -208,11 +208,12 @@ Subagent roles in `plugins/ic/agents/`, available as `ic:architect`, `ic:critic`
 
 The other three are the `factory-workflow` workflow's roles, and their descriptions tell Claude not to use them for anything else. The workflow puts the repo's commands, conventions and board steps in their prompts:
 
-- **ticket-implementer** — Works in one of four modes:
+- **ticket-implementer** — Works in one of five modes:
   - implement: claims one issue (assigns it), reads it and any design document it links, implements it in its worktree and opens a PR;
-  - resume: picks up an existing PR and its worktree;
+  - resume: picks up an existing PR and its worktree, resolving any merge conflicts with the default branch first;
   - fix: answers every review finding;
-  - CI: fixes the failing checks the workflow reports.
+  - CI: fixes the failing checks the workflow reports;
+  - conflict: merges the default branch into the PR's branch (never a rebase or force-push) and resolves the conflicts so both sides' changes survive, or stops when that means choosing one design over the other.
 
   It pushes and returns; the workflow waits for CI. It commits with the repo's normal git config.
 - **pr-reviewer** — Reviews a PR through one lens, read-only (no local test runs), and posts one marked comment (`<!-- pipeline-review:<lens> @<head sha> -->`), which the workflow verifies for the head it reviewed. Re-run, it edits its comment rather than posting a second.

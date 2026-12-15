@@ -17,7 +17,7 @@ export const SHA = n => String(n).padStart(40, 'a')
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const parallel = thunks => Promise.all(thunks.map(t => t().catch(() => null)))
 // Agents that run local installs, tests or hooks, and so count against concurrency.localChecks.
-const HEAVY = /^(implement|resume|fix|ci fix)/
+const HEAVY = /^(implement|resume|fix|ci fix|resolve conflicts)/
 
 /**
  * Run the workflow once. Returns { results, order, prompts, logs, maxLocal }:
@@ -38,9 +38,12 @@ const HEAVY = /^(implement|resume|fix|ci fix)/
  *   block: [tickets]         the verdict blocks
  *   noHead: true             the verdict names no head
  *   mergeFail: true          the merge agent can't merge
+ *   conflicts: {ticket: n}   the merge hits a conflict the first n times
+ *   ciConflict: {ticket: n}  CI doesn't run the first n times, because the PR conflicts
+ *   conflictStop: true       the conflict agent stops
  */
 export async function scenario(args, o = {}) {
-  const order = [], prompts = {}, logs = [], posted = {}, ciRuns = {}
+  const order = [], prompts = {}, logs = [], posted = {}, ciRuns = {}, merges = {}, ciConflicts = {}
   let active = 0, maxLocal = 0
   const agent = async (prompt, opts) => {
     const l = opts.label
@@ -66,8 +69,11 @@ export async function scenario(args, o = {}) {
           .filter(k => !(o.staleSecurity && k === 'security'))
         return { checked: true, markers: [...live.map(k => `${k}@${SHA(t)}`), 'security@' + 'b'.repeat(40)] }
       }
+      if (l.startsWith('resolve conflicts')) return o.conflictStop ? { outcome: 'stopped', summary: 'Both sides rewrite the retry policy; pick one.' } : { outcome: 'pushed', summary: 'Resolved src/a.ts.' }
       if (/^(fix|ci fix)/.test(l)) return o.fixStop ? { outcome: 'stopped', summary: 'Finding SEC-1 needs a product decision.' } : { outcome: 'pushed', summary: l }
       if (l.startsWith('ci #')) {
+        ciConflicts[t] = (ciConflicts[t] ?? 0) + 1
+        if (ciConflicts[t] <= (o.ciConflict?.[t] ?? 0)) return { green: false, stuck: true, conflicting: true, failures: [{ name: 'no checks', summary: 'no CI checks ran on the current head' }] }
         if (o.ciStuck) return { green: false, stuck: true, failures: [{ name: 'deploy-preview', summary: 'still pending after 60 minutes' }] }
         ciRuns[t] = (ciRuns[t] ?? 0) + 1
         return ciRuns[t] <= (o.ciFails?.[t] ?? 0) ? { green: false, failures: [{ name: 'unit', summary: 'boom' }] } : { green: true, failures: [] }
@@ -77,6 +83,10 @@ export async function scenario(args, o = {}) {
         return { decision: block ? 'block' : 'merge', head: o.noHead ? '' : SHA(t), ciGreen: true, unresolvedBlocking: block ? ['X'] : [], unresolvedShouldFix: [], acceptanceCriteria: [{ criterion: 'a', met: true, evidence: 'x' }], reasons: block ? ['bad'] : [] }
       }
       if (l.startsWith('escalation facts')) return { files: o.files ?? ['src/a.ts'], prLabels: [], issueLabels: [], command: null }
+      if (l.startsWith('merge')) {
+        merges[t] = (merges[t] ?? 0) + 1
+        if (merges[t] <= (o.conflicts?.[t] ?? 0)) return { outcome: 'conflict', summary: 'HTTP 422: merge conflict between base and head' }
+      }
       if (l.startsWith('merge')) return o.mergeFail ? { outcome: 'needs-human', summary: 'Branch protection requires an approving review.' } : { outcome: 'merged', summary: 'merged.' }
       if (l.startsWith('mark ready')) return { outcome: 'ready', summary: 'Labelled ready-to-merge.' }
       if (l.startsWith('clean up')) return { removed: true, hookFailures: [], summary: 'done' }

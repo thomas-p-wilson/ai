@@ -136,6 +136,7 @@ test('Details opens the pane with every agent of the run', async ($, on) => {
 
   await $.agent.spawn(spawn(1, 'implement #12', 'ic:ticket-implementer'))
   await $.agent.spawn(spawn(2, 'ci fix #12 (2)', 'ic:ticket-implementer'))
+  await $.agent.spawn(spawn(3, 'resolve conflicts #12', 'ic:ticket-implementer'))
 
   const card = await $.ui.mount(ROW('terminal'))
   await card.press({ key: `open-${RUN}` })
@@ -151,6 +152,7 @@ test('Details opens the pane with every agent of the run', async ($, on) => {
   })
   expect((await pane.find({ type: 'Text', text: /Implement\s+implement/ }))).toBeDefined()
   expect((await pane.find({ type: 'Text', text: /Fix\s+ci fix \(2\)/ }))).toBeDefined()
+  expect((await pane.find({ type: 'Text', text: /Fix\s+resolve conflicts/ }))).toBeDefined()
   await pane.unmount()
 })
 

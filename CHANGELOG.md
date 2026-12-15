@@ -6,6 +6,8 @@ Changes to the `ic` plugin, Ralph (`bin/ralph.sh`) and `install.sh`. Versions ar
 
 ### Changed
 
+- Factory: tickets that touch the same files now run side by side without asking. The start-up summary lists the overlaps. Real blockers still wait for each other.
+- Factory: a PR that conflicts with the default branch no longer goes straight to a human. When the merge hits a conflict, or CI doesn't run because of one, the ticket-implementer merges the default branch into the PR's branch in a new conflict mode, resolves the conflicts, runs the checks and pushes; the PR is then reviewed, fixed and judged again before merging. It goes to a human if the agent stops (the two sides need a design decision) or the PR still conflicts after two rounds. Resume mode resolves conflicts too, so re-running `/ic:factory` on a conflicting PR now fixes it instead of escalating it again.
 - Factory card: lists every ticket of the run in implementation order from the start, with five grey dots for those that haven't started yet. The Details pane does the same.
 
 ## 2.1.0 — 2026-12-09

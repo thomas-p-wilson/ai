@@ -28,9 +28,9 @@ export function parseLabel(
 export function phaseOf(step: string, subagentType: string): Phase {
   const s = step.toLowerCase()
   if (/^(implement|resume)\b/.test(s) || /ticket-implementer$/.test(subagentType)) {
-    return /^(fix|ci)\b/.test(s) ? 'Fix' : 'Implement'
+    return /^(fix|ci|resolve conflicts)\b/.test(s) ? 'Fix' : 'Implement'
   }
-  if (/^(fix|ci)\b/.test(s)) return 'Fix'
+  if (/^(fix|ci|resolve conflicts)\b/.test(s)) return 'Fix'
   if (/^(verdict|escalation facts)\b/.test(s) || /pr-verdict$/.test(subagentType)) return 'Verdict'
   if (/^(merge|mark ready|escalate|clean up)\b/.test(s)) return 'Merge'
   return 'Review'

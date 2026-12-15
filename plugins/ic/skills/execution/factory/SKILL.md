@@ -40,17 +40,14 @@ Two reasons a ticket fails the rules are handled by the run itself, so they don'
 Then:
 
 - **Tickets not eligible for any other reason:** name each ticket and its reasons, then ask whether to go ahead with them anyway. The user naming a ticket allows working on it outside the Ready column, or while it's assigned to someone else. It doesn't fix a missing acceptance criterion or a blocker outside the run, though, so recommend dropping those.
-- **Overlapping tickets:** tickets that list the same affected file will probably conflict. Ask, with AskUserQuestion:
-  - **One after the other** (recommended): add each later ticket to `after`, waiting for the earlier one it overlaps.
-  - **Side by side:** merges are serialised and each branch is updated before merging, so it often works out. A conflict sends the PR to a human.
-  - **Leave the later ones out** for a second run.
+- **Overlapping tickets:** tickets that list the same affected file run side by side. Don't ask, and don't add them to `after`. Merges are serialised and each branch is updated before merging. A conflict goes back to the implementer, who merges the default branch in and resolves it, then the PR is reviewed again; it reaches a human only if that fails. Name the overlapping tickets and their shared files in the summary below.
 
   A ticket that overlaps an open PR outside the run: say so, and recommend leaving it out until that PR merges.
 - **Merging is off** (`merge.enabled: false`) and `after` isn't empty: a ticket waits for its blockers to *merge*, so the tickets waiting on others won't start. Say so and suggest running them later.
 - **`after` would form a loop:** say which tickets and ask which dependency to drop. The workflow rejects loops.
 - **`--allow` names a rule that isn't in the config** (the defaults `ci`, `dependencies`, `migrations` plus `escalation.rules`, less any disabled), and the config has no `escalation.command` that might report it: say so and ask whether it's a typo. `ci` can't be waived, because a PR that edits CI can make its own checks pass: say so and leave it out.
 
-When nothing needs asking, don't ask. Say which tickets are starting, in what order, which ones wait on which, which are picked up from an existing PR, and what they'll unblock. Then go on. If `merge.enabled` is false, say that passing PRs will be labelled for merging rather than merged. With `--allow`, say which rules are waived: PRs matching them can merge without the user, and each such PR gets a comment listing what was waived.
+When nothing needs asking, don't ask. Say which tickets are starting, in what order, which ones wait on which, which overlap (and on which files), which are picked up from an existing PR, and what they'll unblock. Then go on. If `merge.enabled` is false, say that passing PRs will be labelled for merging rather than merged. With `--allow`, say which rules are waived: PRs matching them can merge without the user, and each such PR gets a comment listing what was waived.
 
 ## 3. Run the workflow
 
