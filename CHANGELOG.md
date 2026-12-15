@@ -4,6 +4,8 @@ Changes to the `ic` plugin, Ralph (`bin/ralph.sh`) and `install.sh`. Versions ar
 
 ## Unreleased
 
+## 2.2.0 — 2026-12-15
+
 ### Changed
 
 - Factory: tickets that touch the same files now run side by side without asking. The start-up summary lists the overlaps. Real blockers still wait for each other.
