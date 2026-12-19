@@ -4,3 +4,4 @@
 # are still tracked.
 plugins/**/config.json
 plugins/**/repos.json
+node_modules/

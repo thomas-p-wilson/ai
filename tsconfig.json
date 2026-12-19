@@ -1,0 +1,22 @@
+{
+  // Typechecks the workflow sources in src/. esbuild (bin/build-workflows.mjs) does the emitting.
+  // lib is plain ES with no DOM and no @types/node: the Workflow runtime has neither, so using them fails here.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": [],
+    "strict": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "exactOptionalPropertyTypes": false,
+    "skipLibCheck": true
+  },
+  "include": ["src/**/*.ts"]
+}
