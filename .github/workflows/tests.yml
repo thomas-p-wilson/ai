@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Install build tools (TypeScript, esbuild)
+        run: npm ci
       # jq, shellcheck, git and coreutils' timeout come with the runner image.
       - name: Install Claude Code (for claude plugin validate)
         run: npm install -g @anthropic-ai/claude-code

@@ -164,14 +164,14 @@ test("a dependent ticket waits for a blocker's conflict to be resolved and merge
   assert.ok(r.order.lastIndexOf('merge #1') < r.order.indexOf('implement #2'))
 })
 
-// --- Waived escalations (--allow) ---------------------------------------------
+// --- Waived escalations (--waive) ---------------------------------------------
 
 test('a waived escalation rule no longer stops the merge, and is recorded', async () => {
   const files = ['package.json', 'src/a.ts']
   let { result } = await single({ files })
-  assert.equal(result.outcome, 'needs-human', 'without --allow, dependencies escalate')
+  assert.equal(result.outcome, 'needs-human', 'without --waive, dependencies escalate')
   let prompts
-  ;({ result, prompts } = await single({ files }, one({ escalation: { allow: ['dependencies'] } })))
+  ;({ result, prompts } = await single({ files }, one({ escalation: { waive: ['dependencies'] } })))
   assert.equal(result.outcome, 'merged')
   assert.deepEqual(result.waived, ['dependencies: changes package.json'])
   assert.match(prompts['merge #7'][0], /pipeline-waived[\s\S]*dependencies: changes package\.json/)
@@ -180,7 +180,7 @@ test('a waived escalation rule no longer stops the merge, and is recorded', asyn
 test('a waiver covers only the rules named', async () => {
   const { result, prompts } = await single(
     { files: ['package.json', 'db/migrations/001.sql'] },
-    one({ escalation: { allow: ['dependencies'] } }),
+    one({ escalation: { waive: ['dependencies'] } }),
   )
   assert.equal(result.outcome, 'needs-human')
   assert.match(result.reasons.join(), /Escalation \(migrations\)/)
@@ -192,21 +192,46 @@ test('a waiver covers only the rules named', async () => {
 test('with merging off, the ready comment lists the waived escalations', async () => {
   const { result, prompts } = await single(
     { files: ['package.json'] },
-    one({ config: { merge: { enabled: false } }, escalation: { allow: ['dependencies'] } }),
+    one({ config: { merge: { enabled: false } }, escalation: { waive: ['dependencies'] } }),
   )
   assert.equal(result.outcome, 'ready')
   assert.match(prompts['mark ready #7'][0], /Escalations waived for this run[\s\S]*package\.json/)
 })
 
 test('a clean run reports no waivers', async () => {
-  const { result, prompts } = await single({}, one({ escalation: { allow: ['dependencies'] } }))
+  const { result, prompts } = await single({}, one({ escalation: { waive: ['dependencies'] } }))
   assert.deepEqual(result.waived, [])
   assert.ok(!prompts['merge #7'][0].includes('pipeline-waived'))
 })
 
+test('--waive all waives every waivable rule, but never ci', async () => {
+  const files = ['package.json', 'db/migrations/001.sql', '.github/workflows/ci.yml']
+  const { result, logs } = await single({ files }, one({ escalation: { waive: ['all'] } }))
+  assert.equal(result.outcome, 'needs-human')
+  assert.deepEqual(
+    result.reasons.filter(r => r.startsWith('Escalation')),
+    ['Escalation (ci): changes .github/workflows/ci.yml'],
+  )
+  assert.deepEqual(result.waived, ['dependencies: changes package.json', 'migrations: changes db/migrations/001.sql'])
+  assert.match(logs[0], /waived for this run: every escalation rule that can be waived \(not ci, escalation-check, escalation-command\)/)
+})
+
+test('--waive all covers rules a repo adds, and lets the PR merge', async () => {
+  const config = { escalation: { rules: [{ name: 'auth', paths: ['src/auth/**'] }] } }
+  const { result } = await single({ files: ['src/auth/login.ts', 'package.json'] }, one({ config, escalation: { waive: ['all'] } }))
+  assert.equal(result.outcome, 'merged')
+  assert.deepEqual(result.waived, ['dependencies: changes package.json', 'auth: changes src/auth/login.ts'])
+})
+
+test('--waive all still escalates a failed escalation check', async () => {
+  const { result } = await single({ files: [] }, one({ escalation: { waive: ['all'] } }))
+  assert.equal(result.outcome, 'needs-human')
+  assert.match(result.reasons.join(), /Escalation \(escalation-check\)/)
+})
+
 test('with an escalation command, a rule name only it reports can be waived', async () => {
   const config = { escalation: { command: 'check {pr}' } }
-  const { result } = await single({}, one({ config, escalation: { allow: ['new-dependency'] } }))
+  const { result } = await single({}, one({ config, escalation: { waive: ['new-dependency'] } }))
   // The fake facts agent doesn't run the command, so the PR still escalates for that, which can't be waived.
   assert.equal(result.outcome, 'needs-human')
   assert.match(result.reasons.join(), /Escalation \(escalation-command\)/)
@@ -262,14 +287,18 @@ test('at most concurrency.localChecks agents run local checks at once', async ()
 
 for (const [name, args, message] of [
   ['no repo', { tickets: [1], config: {} }, /needs args\.repo/],
+  ['"all" alongside named rules', { tickets: [1], repo, config: {}, escalation: { waive: ['all', 'dependencies'] } }, /don't name others with it/],
+  ['an escalation rule called "all"', { tickets: [1], repo, config: { escalation: { rules: [{ name: 'all', paths: ['x'] }] } } }, /"all" is reserved/],
+  ['tickets that are not a list', { tickets: '12', repo, config: {} }, /expects args \{ tickets/],
+  ['waiving the ci rule after tickets.json overrides it', { tickets: [1], repo, config: { escalation: { rules: [{ name: 'ci', paths: ['ci/**'] }] } }, escalation: { waive: ['ci'] } }, /"ci" can't be waived/],
   ['a ticket listed twice', { tickets: [1, 1], repo, config: {} }, /listed twice/],
   ['a dependency cycle', { tickets: [1, 2, 3], repo, config: {}, after: { 1: [3], 2: [1], 3: [2] } }, /loop/],
   ['a dependency outside the run', { tickets: [1, 2], repo, config: {}, after: { 1: [9] } }, /isn't in this run/],
-  ['waiving the ci rule', { tickets: [1], repo, config: {}, escalation: { allow: ['ci'] } }, /"ci" can't be waived/],
-  ['waiving a failed escalation check', { tickets: [1], repo, config: {}, escalation: { allow: ['escalation-check'] } }, /can't be waived/],
-  ['waiving an unknown rule', { tickets: [1], repo, config: {}, escalation: { allow: ['deps'] } }, /"deps" isn't an escalation rule/],
-  ['waiving a disabled rule', { tickets: [1], repo, config: { escalation: { rules: [{ name: 'migrations', enabled: false }] } }, escalation: { allow: ['migrations'] } }, /isn't an escalation rule/],
-  ['a waiver list that is not an array', { tickets: [1], repo, config: {}, escalation: { allow: 'dependencies' } }, /must be an array of rule names/],
+  ['waiving the ci rule', { tickets: [1], repo, config: {}, escalation: { waive: ['ci'] } }, /"ci" can't be waived/],
+  ['waiving a failed escalation check', { tickets: [1], repo, config: {}, escalation: { waive: ['escalation-check'] } }, /can't be waived/],
+  ['waiving an unknown rule', { tickets: [1], repo, config: {}, escalation: { waive: ['deps'] } }, /"deps" isn't an escalation rule/],
+  ['waiving a disabled rule', { tickets: [1], repo, config: { escalation: { rules: [{ name: 'migrations', enabled: false }] } }, escalation: { waive: ['migrations'] } }, /isn't an escalation rule/],
+  ['a waiver list that is not an array', { tickets: [1], repo, config: {}, escalation: { waive: 'dependencies' } }, /must be an array of rule names/],
   ['a CI time limit out of range', { tickets: [1], repo, config: { ci: { timeoutMinutes: 2 } } }, /timeoutMinutes must be a whole number from 5 to 1440/],
 ]) {
   test(`rejects ${name}`, async () => {

@@ -4,6 +4,17 @@ Changes to the `ic` plugin, Ralph (`bin/ralph.sh`) and `install.sh`. Versions ar
 
 ## Unreleased
 
+## 3.0.0 — 2026-12-18
+
+### Changed
+
+- **Breaking:** Factory: `--allow` is now `--waive` (and the workflow's `escalation.allow` arg is now `escalation.waive`). `--allow` no longer works.
+- Factory workflow: written in TypeScript under `src/factory-workflow/` and bundled into the same single `plugins/ic/workflows/factory-workflow.js` by `npm run build` (esbuild). Each default escalation rule (`ci`, `dependencies`, `migrations`) is now its own file implementing an `Escalation` interface, and which rules `--waive` can't waive comes from the rule (`waivable: false`) instead of a hard-coded list. The workflow behaves the same. `tests/run.sh static` now typechecks the sources and fails if the committed script is stale; CI runs `npm ci` first. Arguments where `tickets` isn't a list now get the usual "expects args" error.
+
+### Added
+
+- Factory: `--waive all` waives every escalation rule that can be waived for the run: the defaults, the repo's own rules and anything the escalation command reports. `ci` and failed escalation checks still go to a human. A rule in `tickets.json` can no longer be named `all`.
+
 ## 2.2.0 — 2026-12-15
 
 ### Changed

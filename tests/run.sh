@@ -38,6 +38,14 @@ $(diff <(echo "$listed") <(echo "$found") | sed 's/^/      /')"
     grep -q "^| \`/ic:$name\` |" README.md || fail "README's At a glance table has no row for /ic:$name"
   done
 
+  # Workflow scripts are built from TypeScript in src/: typecheck the sources and make sure the committed build matches them.
+  if [ -x node_modules/.bin/tsc ] && [ -d node_modules/esbuild ]; then
+    node_modules/.bin/tsc --noEmit -p . || fail "tsc: the workflow sources in src/ don't typecheck"
+    node bin/build-workflows.mjs --check || fail "a built workflow is stale (npm run build)"
+  else
+    echo "skip  node_modules is missing (npm ci), so the workflow sources weren't typechecked or checked against the build"
+  fi
+
   if command -v claude >/dev/null 2>&1; then
     claude plugin validate plugins/ic >/dev/null 2>&1 || fail "claude plugin validate plugins/ic"
     claude plugin validate . >/dev/null 2>&1 || fail "claude plugin validate . (the marketplace)"
