@@ -4,6 +4,8 @@ Changes to the `ic` plugin, Ralph (`bin/ralph.sh`) and `install.sh`. Versions ar
 
 ## Unreleased
 
+## 3.0.0 — 2026-12-18
+
 ### Changed
 
 - **Breaking:** Factory: `--allow` is now `--waive` (and the workflow's `escalation.allow` arg is now `escalation.waive`). `--allow` no longer works.
