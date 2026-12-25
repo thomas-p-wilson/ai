@@ -4,6 +4,8 @@ Changes to the `ic` plugin, Ralph (`bin/ralph.sh`) and `install.sh`. Versions ar
 
 ## Unreleased
 
+## 3.1.0 — 2026-12-25
+
 ### Changed
 
 Factory runs should use roughly a third fewer tokens (an estimate from past runs, not yet measured on a new one). In 30 recent runs (237 tickets), the factory's agents started with ~52k tokens of tool definitions they never used, five reviewers per ticket found few blocking problems outside three lenses, and nits drove fix rounds.
