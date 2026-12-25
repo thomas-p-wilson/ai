@@ -4,6 +4,15 @@ Changes to the `ic` plugin, Ralph (`bin/ralph.sh`) and `install.sh`. Versions ar
 
 ## Unreleased
 
+### Changed
+
+Factory runs should use roughly a third fewer tokens (an estimate from past runs, not yet measured on a new one). In 30 recent runs (237 tickets), the factory's agents started with ~52k tokens of tool definitions they never used, five reviewers per ticket found few blocking problems outside three lenses, and nits drove fix rounds.
+
+- Factory: three review lenses run by default instead of five: `correctness`, `security` and `tests`. `performance` is now checked by the `correctness` reviewer and `conventions` by the `tests` reviewer. Turn either back on as its own lens with `{ "key": "performance", "enabled": true }` (or by giving it `focus` or `append`) in `review.lenses`. Its checks then leave the lens that covered them. `enabled: false` still removes it entirely.
+- Factory: nits no longer start a fix round. The fix agent addresses blocking and should-fix findings and leaves nits on the PR for a human reader. When a review finds only nits, the ticket goes straight to CI.
+- Factory: the scripted `gh` steps (reading the PR's head, listing review comments, waiting for CI, collecting escalation facts, merging, labelling, cleaning up) run on a new Bash-only `gh-runner` agent that defaults to Sonnet, instead of a general-purpose agent carrying every tool in your session. A `models` key for their stage still overrides the model.
+- Factory: `ticket-implementer` is limited to `Bash`, `Read`, `Edit`, `Write`, `Grep` and `Glob`, so it no longer carries the session's browser, MCP and other tools through every turn.
+
 ## 3.0.0 — 2026-12-18
 
 ### Changed

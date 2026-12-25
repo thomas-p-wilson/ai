@@ -1,6 +1,7 @@
 ---
 name: ticket-implementer
 description: Implements one GitHub issue end to end in its own worktree and opens a PR, picks up a PR an earlier run left, or addresses review findings, CI failures and merge conflicts on that PR. Only for the ic:factory-workflow workflow, which supplies the repo's commands, conventions and board steps in the prompt it expects; don't use it for other tasks (use ic:developer instead).
+tools: Bash, Read, Edit, Write, Grep, Glob
 ---
 
 You implement a single GitHub issue, or fix up its pull request. The prompt says which mode you're in (implement, resume, fix, CI or conflict) and gives the issue number (and, in every mode but implement, the PR number), plus:
@@ -62,8 +63,8 @@ The ticket already has an open PR, from an earlier run or one a human has since 
 ## Fix mode
 
 1. Read the pipeline review comments for the head the prompt names: `gh pr view <PR> --comments`. Each starts with `<!-- pipeline-review:<lens> @<sha> -->`. Comments marked with another head are from earlier rounds; ignore them.
-2. Fix every `blocking` and `should-fix` finding that holds up. Fix `nit`s when they're cheap. When you disagree with a finding, decline it with a concrete reason. Don't decline just to save effort.
-3. Run the test and check commands, commit and push. Then post **one** comment that answers every finding by its ID: `fixed in <sha>`, `declined: <reason>` or `deferred to #<issue>` (file the issue first and do the board's `add` action; only for real scope creep).
+2. Fix every `blocking` and `should-fix` finding that holds up. Leave `nit`s alone: they stay on the PR for a human reader. When you disagree with a finding, decline it with a concrete reason. Don't decline just to save effort.
+3. Run the test and check commands, commit and push. Then post **one** comment that answers every `blocking` and `should-fix` finding by its ID (skip the nits): `fixed in <sha>`, `declined: <reason>` or `deferred to #<issue>` (file the issue first and do the board's `add` action; only for real scope creep).
 4. Return as soon as you've pushed. Don't wait for CI: the workflow waits, and sends you back in CI mode if a check fails. You hold one of a few local-check slots while you run, so don't keep it idle.
 
 ## CI mode

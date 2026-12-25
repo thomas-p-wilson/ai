@@ -20,14 +20,15 @@ const parallel = thunks => Promise.all(thunks.map(t => t().catch(() => null)))
 const HEAVY = /^(implement|resume|fix|ci fix|resolve conflicts)/
 
 /**
- * Run the workflow once. Returns { results, order, prompts, logs, maxLocal }:
- * order is every agent label in call order, prompts maps a label to its prompts
- * (in call order), and maxLocal is the most local-check agents seen at once.
+ * Run the workflow once. Returns { results, order, prompts, opts, logs, maxLocal }:
+ * order is every agent label in call order, prompts and opts map a label to its
+ * prompts and agent options (in call order), and maxLocal is the most local-check agents seen at once.
  *
  * Options:
  *   implStop: [tickets]      implementer stops instead of opening a PR
  *   implStopPr: true         ...after opening a PR
  *   implWorktree: bool       ...leaving its worktree (default false)
+ *   severity: 'nit'          every reviewer's one finding has this severity (default should-fix)
  *   lensFails: {lens: n}     that reviewer fails to post n times
  *   staleSecurity: true      only an old head's security marker is on the PR
  *   headFail: true           the PR head can't be read
@@ -43,11 +44,11 @@ const HEAVY = /^(implement|resume|fix|ci fix|resolve conflicts)/
  *   conflictStop: true       the conflict agent stops
  */
 export async function scenario(args, o = {}) {
-  const order = [], prompts = {}, logs = [], posted = {}, ciRuns = {}, merges = {}, ciConflicts = {}
+  const order = [], prompts = {}, optsBy = {}, logs = [], posted = {}, ciRuns = {}, merges = {}, ciConflicts = {}
   let active = 0, maxLocal = 0
   const agent = async (prompt, opts) => {
     const l = opts.label
-    order.push(l); (prompts[l] ??= []).push(prompt)
+    order.push(l); (prompts[l] ??= []).push(prompt); (optsBy[l] ??= []).push(opts)
     const t = Number(l.match(/#(\d+)/)?.[1])
     const heavy = HEAVY.test(l)
     if (heavy) maxLocal = Math.max(maxLocal, ++active)
@@ -62,7 +63,7 @@ export async function scenario(args, o = {}) {
       if (lens) {
         const key = `${t}:${lens}`
         posted[key] = (posted[key] ?? 0) + 1
-        return { posted: posted[key] > (o.lensFails?.[lens] ?? 0), findings: [{ id: `${lens}-1`, severity: 'nit', location: 'a:1', summary: 's' }] }
+        return { posted: posted[key] > (o.lensFails?.[lens] ?? 0), findings: [{ id: `${lens}-1`, severity: o.severity ?? 'should-fix', location: 'a:1', summary: 's' }] }
       }
       if (l.startsWith('verify comments')) {
         const live = LENSES.filter(k => (posted[`${t}:${k}`] ?? 0) > (o.lensFails?.[k] ?? 0))
@@ -97,7 +98,7 @@ export async function scenario(args, o = {}) {
     }
   }
   const out = await run(args, agent, null, parallel, m => logs.push(m), () => {})
-  return { results: out.results, order, prompts, logs, maxLocal }
+  return { results: out.results, order, prompts, opts: optsBy, logs, maxLocal }
 }
 
 export const byTicket = results => Object.fromEntries(results.map(r => [r.ticket, r]))

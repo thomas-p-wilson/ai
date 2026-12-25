@@ -3,7 +3,7 @@
 import { RATE_LIMIT_ATTEMPTS, withRetry } from '../agents'
 import { CFG, isWaived } from '../config'
 import { escalationsFrom, gate } from '../gate'
-import { ciWait, code, fill, modelFor, NS, projectSection, ROOT_NOTE, worktree } from '../prompts'
+import { ciWait, code, fill, modelFor, NS, projectSection, ROOT_NOTE, RUNNER, worktree } from '../prompts'
 import { REPO } from '../run-args'
 import { FACTS_SCHEMA, VERDICT_SCHEMA } from '../schemas'
 import type { TicketState } from '../state'
@@ -40,7 +40,7 @@ export async function verdict(state: TicketState): Promise<TicketState> {
           `2. prLabels: gh api repos/${REPO}/issues/${pr} --jq '.labels[].name'\n` +
           `3. issueLabels: gh api repos/${REPO}/issues/${ticket} --jq '.labels[].name'\n` +
           commandStep,
-        { ...modelFor('verdict'), effort: 'low', phase: 'Verdict', label: `escalation facts #${ticket}`, schema: FACTS_SCHEMA },
+        { agentType: RUNNER, ...modelFor('verdict'), effort: 'low', phase: 'Verdict', label: `escalation facts #${ticket}`, schema: FACTS_SCHEMA },
       ),
   ])
   const matched = escalationsFrom(facts)

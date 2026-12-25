@@ -1,6 +1,6 @@
 import { withRetry } from '../agents'
 import { CFG } from '../config'
-import { modelFor } from '../prompts'
+import { modelFor, RUNNER } from '../prompts'
 import { REPO } from '../run-args'
 import { ESCALATE_SCHEMA } from '../schemas'
 import type { TicketState } from '../state'
@@ -21,7 +21,7 @@ export async function escalate(state: TicketState): Promise<TicketState> {
       reasons.map(r => `- ${r}`).join('\n') +
       waivedNote(state) +
       `\nDo not change code, merge, or move the board card.`,
-    { ...modelFor('merge'), effort: 'low', phase: 'Merge', label: `escalate #${ticket}`, schema: ESCALATE_SCHEMA },
+    { agentType: RUNNER, ...modelFor('merge'), effort: 'low', phase: 'Merge', label: `escalate #${ticket}`, schema: ESCALATE_SCHEMA },
   )
   const ok = done && done.labelled && done.commented
   if (!ok) log(`#${ticket}: labelling or commenting PR #${pr} for a human may have failed`)

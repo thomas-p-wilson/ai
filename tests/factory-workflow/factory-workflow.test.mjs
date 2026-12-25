@@ -44,6 +44,62 @@ test('the CI time limit reaches the CI and verdict prompts', async () => {
 
 // --- Review --------------------------------------------------------------------
 
+const lensesRun = order => ['correctness', 'security', 'performance', 'tests', 'conventions'].filter(k => order.includes(`${k} #7`))
+
+test('three lenses run by default, with performance and conventions folded into correctness and tests', async () => {
+  const { order, prompts } = await single()
+  assert.deepEqual(lensesRun(order), ['correctness', 'security', 'tests'])
+  assert.match(prompts['correctness #7'][0], /Also cover performance: N\+1 queries/)
+  assert.match(prompts['tests #7'][0], /Also cover project conventions/)
+  assert.doesNotMatch(prompts['security #7'][0], /Also cover/)
+})
+
+test('a folded lens turned back on runs on its own and leaves its host lens alone', async () => {
+  const config = { review: { lenses: [{ key: 'performance', enabled: true }, { key: 'conventions', append: 'ADRs for decisions.' }] } }
+  const { result, order, prompts } = await single({}, one({ config }))
+  assert.equal(result.outcome, 'merged')
+  assert.deepEqual(lensesRun(order), ['correctness', 'security', 'performance', 'tests', 'conventions'])
+  assert.doesNotMatch(prompts['correctness #7'][0], /Also cover/)
+  assert.doesNotMatch(prompts['tests #7'][0], /Also cover/)
+  assert.match(prompts['conventions #7'][0], /ADRs for decisions\./)
+})
+
+test('a folded lens disabled outright is not folded either', async () => {
+  const config = { review: { lenses: [{ key: 'performance', enabled: false }] } }
+  const { order, prompts } = await single({}, one({ config }))
+  assert.deepEqual(lensesRun(order), ['correctness', 'security', 'tests'])
+  assert.doesNotMatch(prompts['correctness #7'][0], /performance/i)
+})
+
+test('enabled: true is only for built-in lenses', async () => {
+  const config = { review: { lenses: [{ key: 'accessibility', enabled: true }] } }
+  await assert.rejects(scenario(one({ config })), /review\.lenses\[0\] needs focus, append, enabled: false$/m)
+})
+
+test('nits alone never start a fix round', async () => {
+  const { result, order } = await single({ severity: 'nit' })
+  assert.equal(result.outcome, 'merged')
+  assert.ok(!order.some(l => l.startsWith('fix #')), 'no fix agent')
+  assert.ok(order.includes('ci #7'), 'CI is still awaited')
+})
+
+test('a should-fix finding starts a fix round that leaves the nits', async () => {
+  const { prompts } = await single()
+  assert.match(prompts['fix #7'][0], /blocking and should-fix findings.*leave the nits/s)
+})
+
+test('scripted gh steps run on the lean gh-runner agent; the judging and coding agents keep their own', async () => {
+  const { opts } = await single()
+  for (const step of ['head #7', 'verify comments #7', 'ci #7', 'escalation facts #7', 'merge #7', 'clean up #7']) {
+    assert.equal(opts[step][0].agentType, 'ic:gh-runner', step)
+  }
+  assert.equal(opts['implement #7'][0].agentType, 'ic:ticket-implementer')
+  assert.equal(opts['correctness #7'][0].agentType, 'ic:pr-reviewer')
+  assert.equal(opts['verdict #7'][0].agentType, 'ic:pr-verdict')
+  const blocked = await single({ block: [7] })
+  assert.equal(blocked.opts['escalate #7'][0].agentType, 'ic:gh-runner')
+})
+
 test('a lens that fails to post once is re-run and the ticket still merges', async () => {
   const { result, order } = await single({ lensFails: { security: 1 } })
   assert.equal(result.outcome, 'merged')

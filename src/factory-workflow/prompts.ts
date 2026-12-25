@@ -5,6 +5,9 @@ import { BASE, REPO } from './run-args'
 
 export const NS = 'ic:'
 
+/** The lean, Bash-only agent for the workflow's scripted gh and git steps. */
+export const RUNNER = `${NS}gh-runner`
+
 export const fill = (template: string, vars: Record<string, string | number | null | undefined>): string =>
   template.replace(/\{(\w+)\}/g, (match, k: string) => (k in vars ? String(vars[k]) : match))
 export const code = (s: string): string => '`' + s + '`'

@@ -1,6 +1,6 @@
 ---
 name: pr-reviewer
-description: Adversarially reviews one pull request through a single lens (correctness, security, performance, tests, conventions, or one the repo defines) and posts its findings as one PR comment. Only for the ic:factory-workflow workflow, which supplies the PR, lens and marker in the prompt it expects; don't use it for ad-hoc reviews.
+description: Adversarially reviews one pull request through a single lens (correctness, security, tests, or one the repo turns on or defines) and posts its findings as one PR comment. Only for the ic:factory-workflow workflow, which supplies the PR, lens and marker in the prompt it expects; don't use it for ad-hoc reviews.
 tools: Bash, Read, Grep, Glob
 ---
 
@@ -30,7 +30,7 @@ Severity:
 
 - **blocking**: wrong behaviour, a security hole, data loss, an acceptance criterion not met, or tests that don't test the change.
 - **should-fix**: a real problem with lower impact: an edge case, a missing test for an important branch, a performance issue that will bite at realistic scale, a documented project rule broken.
-- **nit**: worth doing, harmless to skip.
+- **nit**: worth doing, harmless to skip. The pipeline doesn't fix nits (they stay on the PR for a human), so keep them short. Don't rate a nit higher to get it fixed.
 
 Finding nothing is a fine result. Don't pad.
 

@@ -174,7 +174,7 @@ var AFTER = resolved.after;
 var RESUME = resolved.resume;
 
 // src/factory-workflow/config.ts
-var DEFAULT_LENSES = [
+var BUILT_IN_LENSES = [
   {
     key: "correctness",
     focus: "Correctness and fitness for purpose: does the change do what the issue asks, is every acceptance criterion met, are edge cases and error paths handled, and is this the right approach for this codebase?"
@@ -185,7 +185,8 @@ var DEFAULT_LENSES = [
   },
   {
     key: "performance",
-    focus: "Performance: N+1 queries, missing indexes for new query shapes, unbounded result sets, work in hot paths or loops, blocking I/O, memory growth, and frontend bundle or render cost."
+    focus: "Performance: N+1 queries, missing indexes for new query shapes, unbounded result sets, work in hot paths or loops, blocking I/O, memory growth, and frontend bundle or render cost.",
+    foldInto: "correctness"
   },
   {
     key: "tests",
@@ -193,9 +194,40 @@ var DEFAULT_LENSES = [
   },
   {
     key: "conventions",
-    focus: "Project conventions: the docs and rules listed under Conventions, documentation updated where behaviour changed, out-of-scope problems filed as new issues rather than fixed inline, and untagged TODOs."
+    focus: "Project conventions: the docs and rules listed under Conventions, documentation updated where behaviour changed, out-of-scope problems filed as new issues rather than fixed inline, and untagged TODOs.",
+    foldInto: "tests"
   }
 ];
+function resolveLenses(entries, errors) {
+  const lenses = BUILT_IN_LENSES.map((l) => ({ ...l, on: !l.foldInto, disabled: false }));
+  for (const [i, o] of entries.entries()) {
+    const path = `review.lenses[${i}]`;
+    if (!isObj(o) || typeof o.key !== "string" || !/^[a-z0-9-]+$/.test(o.key)) {
+      errors.push(`${path} needs a key of lowercase letters, digits and dashes`);
+      continue;
+    }
+    const key = o.key;
+    const lens = lenses.find((l) => l.key === key);
+    if (o.enabled === false) {
+      if (lens) Object.assign(lens, { on: false, disabled: true });
+    } else if (typeof o.focus === "string" && o.focus.trim()) {
+      if (lens) Object.assign(lens, { focus: o.focus, on: true, disabled: false });
+      else lenses.push({ key, focus: o.focus, on: true, disabled: false });
+    } else if (typeof o.append === "string" && o.append.trim()) {
+      if (lens) Object.assign(lens, { focus: `${lens.focus} ${o.append}`, on: true, disabled: false });
+      else errors.push(`${path} appends to "${key}", which isn't a lens; use focus to add a new one`);
+    } else if (o.enabled === true && lens) {
+      Object.assign(lens, { on: true, disabled: false });
+    } else {
+      errors.push(`${path} needs focus, append, enabled: false${lens ? " or enabled: true" : ""}`);
+    }
+  }
+  for (const l of lenses) {
+    const host = l.foldInto && !l.on && !l.disabled ? lenses.find((h) => h.key === l.foldInto && h.on) : void 0;
+    if (host) host.focus = `${host.focus} Also cover ${l.focus.charAt(0).toLowerCase()}${l.focus.slice(1)}`;
+  }
+  return lenses.filter((l) => l.on).map(({ key, focus }) => ({ key, focus }));
+}
 var KNOWN_SECTIONS = ["$schema", "commands", "conventions", "worktrees", "hooks", "board", "eligibility", "review", "escalation", "merge", "models", "concurrency", "ci"];
 var MODEL_STAGES = ["default", "implement", "review", "fix", "verdict", "merge"];
 var BOARD_ACTIONS = ["start", "review", "ready", "done", "add", "show"];
@@ -276,27 +308,7 @@ function resolveConfig(raw) {
     errors.push(`board.type must be github-project, commands or none, not "${boardType}"`);
   }
   const r = obj(root.review, "review");
-  const lenses = DEFAULT_LENSES.map((l) => ({ ...l }));
-  for (const [i, o] of list(r.lenses, "review.lenses").entries()) {
-    const path = `review.lenses[${i}]`;
-    if (!isObj(o) || typeof o.key !== "string" || !/^[a-z0-9-]+$/.test(o.key)) {
-      errors.push(`${path} needs a key of lowercase letters, digits and dashes`);
-      continue;
-    }
-    const key = o.key;
-    const at = lenses.findIndex((l) => l.key === key);
-    if (o.enabled === false) {
-      if (at >= 0) lenses.splice(at, 1);
-    } else if (typeof o.focus === "string" && o.focus.trim()) {
-      if (at >= 0) lenses[at] = { key, focus: o.focus };
-      else lenses.push({ key, focus: o.focus });
-    } else if (typeof o.append === "string" && o.append.trim()) {
-      if (at >= 0) lenses[at] = { key, focus: `${lenses[at].focus} ${o.append}` };
-      else errors.push(`${path} appends to "${key}", which isn't a lens; use focus to add a new one`);
-    } else {
-      errors.push(`${path} needs focus, append or enabled: false`);
-    }
-  }
+  const lenses = resolveLenses(list(r.lenses, "review.lenses"), errors);
   if (lenses.length === 0) errors.push("review.lenses removes every lens; at least one must remain");
   const e = obj(root.escalation, "escalation");
   const rules = DEFAULT_ESCALATIONS.map((x) => ({ name: x.name, paths: [...x.paths ?? []], labels: [...x.labels ?? []] }));
@@ -394,6 +406,7 @@ function describeWaivers() {
 
 // src/factory-workflow/prompts.ts
 var NS = "ic:";
+var RUNNER = `${NS}gh-runner`;
 var fill = (template, vars) => template.replace(/\{(\w+)\}/g, (match, k) => k in vars ? String(vars[k]) : match);
 var code = (s) => "`" + s + "`";
 var bullets = (items) => items.map((s) => `- ${s}`).join("\n");
@@ -703,7 +716,7 @@ async function cleanup(ticket, pr) {
     `PR #${pr} (issue #${ticket}) has merged. Clean up its worktree ${worktree(ticket)}; ${ROOT_NOTE}
 ` + (teardown.length ? `1. From inside the worktree, run each teardown command in order. If one fails, record it in hookFailures and carry on:
 ` + teardown.map((t) => `   - ${code(t)}`).join("\n") + "\n2. " : "1. ") + `Remove the worktree: git -C "$ROOT" worktree remove ${worktree(ticket)}. If git refuses because of modified or untracked files, list them in the summary and leave the worktree; never use --force. Never run other git commands in $ROOT's own checkout.`,
-    { ...modelFor("merge"), effort: "low", phase: "Merge", label: `clean up #${ticket}`, schema: CLEANUP_SCHEMA }
+    { agentType: RUNNER, ...modelFor("merge"), effort: "low", phase: "Merge", label: `clean up #${ticket}`, schema: CLEANUP_SCHEMA }
   );
   const clean = teardown.length ? await local(PRIORITY.cleanup, run) : await run();
   if (!clean) return "Cleanup failed before reporting; the worktree may still exist.";
@@ -721,7 +734,7 @@ async function finish(state) {
 1. gh pr edit ${pr} ${ghRepo} --add-label ${CFG.merge.readyLabel}
 2. Post one PR comment starting with "<!-- pipeline-verdict -->" and a "### Ready to merge" heading, saying CI is green, every review lens posted, no blocking finding is unresolved and every acceptance criterion is met.` + waivedNote(state) + `
 Do not merge, change code or move the board card. Return outcome "ready".`,
-      { ...modelFor("merge"), phase: "Merge", label: `mark ready #${ticket}`, schema: FINISH_SCHEMA }
+      { agentType: RUNNER, ...modelFor("merge"), phase: "Merge", label: `mark ready #${ticket}`, schema: FINISH_SCHEMA }
     );
     return stop(ticket, pr, "ready", done?.summary ?? "Marked ready; labelling may have failed.");
   }
@@ -751,7 +764,7 @@ Do not merge, change code or move the board card. Return outcome "ready".`,
 Return outcome "merged" only if gh pr view ${pr} ${ghRepo} --json state reports MERGED.` + (b.type === "github-project" ? `
 
 ${boardSection(ticket, ["done", "show"])}` : ""),
-      { ...modelFor("merge"), phase: "Merge", label: `merge #${ticket}`, schema: FINISH_SCHEMA }
+      { agentType: RUNNER, ...modelFor("merge"), phase: "Merge", label: `merge #${ticket}`, schema: FINISH_SCHEMA }
     );
     if (!done) return stop(ticket, pr, "needs-human", "The merge agent failed before reporting; check whether the PR merged.");
     if (done.outcome === "conflict") {
@@ -780,7 +793,7 @@ async function escalate(state) {
 2. Post one PR comment (gh pr comment ${pr} --repo ${REPO} --body-file <file>) starting with "<!-- pipeline-verdict -->", a "### Needs human review" heading, and these reasons as a bulleted list, then one line on what decision is needed:
 ` + reasons.map((r) => `- ${r}`).join("\n") + waivedNote(state) + `
 Do not change code, merge, or move the board card.`,
-    { ...modelFor("merge"), effort: "low", phase: "Merge", label: `escalate #${ticket}`, schema: ESCALATE_SCHEMA }
+    { agentType: RUNNER, ...modelFor("merge"), effort: "low", phase: "Merge", label: `escalate #${ticket}`, schema: ESCALATE_SCHEMA }
   );
   const ok = done && done.labelled && done.commented;
   if (!ok) log(`#${ticket}: labelling or commenting PR #${pr} for a human may have failed`);
@@ -801,7 +814,8 @@ ${boardSection(ticket, ["add"])}
 Push your fixes and return; don't wait for CI, the workflow does. If you stop, say why in your summary, as a sentence a human can act on: the workflow labels the PR and posts your reason for a human.`;
   const opts = { agentType: `${NS}ticket-implementer`, ...modelFor("fix"), phase: "Fix" };
   const summaries = [];
-  let prompt = (state.findings ?? []).length === 0 && (state.missingLenses ?? []).length === 0 ? null : `Fix mode. Issue #${ticket}, PR #${pr}. The pipeline reviewers have posted their comments on head ${reviewedHead}: the ones whose marker line ends ${code(`@${reviewedHead} -->`)}. Pipeline review comments with any other head are from earlier rounds; ignore them. Address the current ones, following your instructions.${tail}`;
+  const actionable = (state.findings ?? []).filter((f) => f.severity !== "nit").length;
+  let prompt = actionable === 0 && (state.missingLenses ?? []).length === 0 ? null : `Fix mode. Issue #${ticket}, PR #${pr}. The pipeline reviewers have posted their comments on head ${reviewedHead}: the ones whose marker line ends ${code(`@${reviewedHead} -->`)}. Pipeline review comments with any other head are from earlier rounds; ignore them. Address their blocking and should-fix findings, following your instructions; leave the nits.${tail}`;
   for (let round = 1; round <= CI_ATTEMPTS; round++) {
     if (prompt) {
       const p = prompt;
@@ -820,7 +834,7 @@ Push your fixes and return; don't wait for CI, the workflow does. If you stop, s
 2. If every check passed (skipped counts as passed), return green true and no failures.
 3. If no check appeared, or checks were still pending at the time limit, return green false and stuck true, with each pending check (or "no checks") as a failure. Then run gh api repos/${REPO}/pulls/${pr} --jq .mergeable_state (if it prints unknown, wait 10 seconds and run it again, up to 3 times) and set conflicting true only if it printed dirty.
 4. Otherwise return green false and, for each failing check, its name and a short summary of why it failed: read gh run view <run-id> --repo ${REPO} --log-failed and quote the decisive lines (error, failing test, file:line).`,
-      { ...modelFor("fix"), effort: "low", phase: "Fix", label: `ci #${ticket}${round > 1 ? ` (${round})` : ""}`, schema: CI_SCHEMA }
+      { agentType: RUNNER, ...modelFor("fix"), effort: "low", phase: "Fix", label: `ci #${ticket}${round > 1 ? ` (${round})` : ""}`, schema: CI_SCHEMA }
     );
     if (!ci2 || ci2.rateLimited || ci2.green) return { ...state, fix: summaries.join(" ") };
     if (ci2.stuck && ci2.conflicting) {
@@ -966,7 +980,7 @@ async function review(state) {
     `Run exactly this and nothing else:
 gh api repos/${REPO}/pulls/${pr} --jq '.head.sha + " " + .state'
 Return the two words it printed, verbatim, as sha and state. If it exits non-zero, return sha "" and state "".`,
-    { ...modelFor("review"), effort: "low", phase: "Review", label: `head #${ticket}`, schema: HEAD_SCHEMA }
+    { agentType: RUNNER, ...modelFor("review"), effort: "low", phase: "Review", label: `head #${ticket}`, schema: HEAD_SCHEMA }
   );
   if (!head || head.rateLimited || !SHA.test(head.sha)) {
     return stop(ticket, pr, "stopped", `Could not read PR #${pr}'s head commit, so it wasn't reviewed. Re-run /ic:factory ${ticket} to pick it up.`);
@@ -985,7 +999,7 @@ ${projectSection(ticket, { readOnly: true })}`,
     `Run exactly this and nothing else:
 gh api repos/${REPO}/issues/${pr}/comments --paginate --jq '.[].body | capture("<!-- pipeline-review:(?<k>[a-z0-9-]+) @(?<s>[0-9a-f]{40}) -->"; "g") | .k + "@" + .s'
 Return every line it printed, verbatim, in markers (none is a valid answer when it exits 0). If it exits non-zero, set checked to false; never guess.`,
-    { ...modelFor("review"), effort: "low", phase: "Review", label: `verify comments #${ticket}`, schema: MARKERS_SCHEMA }
+    { agentType: RUNNER, ...modelFor("review"), effort: "low", phase: "Review", label: `verify comments #${ticket}`, schema: MARKERS_SCHEMA }
   );
   const allKeys = CFG.lenses.map((l) => l.key);
   const byLens = {};
@@ -1043,7 +1057,7 @@ ${projectSection(ticket, { readOnly: true })}`,
 2. prLabels: gh api repos/${REPO}/issues/${pr} --jq '.labels[].name'
 3. issueLabels: gh api repos/${REPO}/issues/${ticket} --jq '.labels[].name'
 ` + commandStep,
-      { ...modelFor("verdict"), effort: "low", phase: "Verdict", label: `escalation facts #${ticket}`, schema: FACTS_SCHEMA }
+      { agentType: RUNNER, ...modelFor("verdict"), effort: "low", phase: "Verdict", label: `escalation facts #${ticket}`, schema: FACTS_SCHEMA }
     )
   ]);
   const matched = escalationsFrom(facts);

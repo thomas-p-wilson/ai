@@ -41,7 +41,7 @@ A missing command is worked out by the agent from the README, CLAUDE.md, `packag
 }
 ```
 
-The implementer follows these, and the `conventions` review lens checks them. The default is `docs: ["CLAUDE.md"]` and `rules: []`.
+The implementer follows these, and the review checks them (the `tests` lens, unless the `conventions` lens is turned on). The default is `docs: ["CLAUDE.md"]` and `rules: []`.
 
 ### `worktrees`
 
@@ -226,21 +226,22 @@ How `triage` (for the whole board) and `factory` (for the chosen tickets only) a
 
 ### `review`
 
-Five lenses run by default, one reviewer each: `correctness`, `security`, `performance`, `tests` and `conventions`. The workflow holds their default wording. Entries in `review.lenses` are matched to the defaults by `key`:
+Three lenses run by default, one reviewer each: `correctness`, `security` and `tests`. Two more are built in but off: `performance`, whose checks the `correctness` reviewer covers, and `conventions`, whose checks the `tests` reviewer covers. On their own they rarely found anything blocking, and every lens is a reviewer paid for on every ticket and every re-review. The workflow holds their default wording. Entries in `review.lenses` are matched to the built-in lenses by `key`:
 
 ```json
 "review": {
   "lenses": [
     { "key": "security", "append": "Every query must be scoped to the caller's organisation." },
-    { "key": "performance", "enabled": false },
+    { "key": "performance", "enabled": true },
     { "key": "accessibility", "focus": "Accessibility: keyboard navigation, labels, contrast, focus order." }
   ]
 }
 ```
 
-- `append` adds text to a default lens.
-- `focus` replaces a lens's text, or defines a new lens.
-- `enabled: false` removes a lens.
+- `append` adds text to a built-in lens, and turns it on if it was off.
+- `focus` replaces a lens's text (turning it on), or defines a new lens.
+- `enabled: true` turns on `performance` or `conventions` with its default wording. Its checks then leave the lens that covered them.
+- `enabled: false` removes a lens. Removing `performance` or `conventions` also takes their checks out of `correctness` and `tests`.
 
 Keys are lowercase letters, digits and dashes. At least one lens must remain.
 
@@ -326,7 +327,7 @@ How long any CI wait may last (the CI wait after each fix, the verdict's, and th
 "models": { "default": "sonnet", "review": "opus" }
 ```
 
-These keys are optional: `default`, `implement`, `review`, `fix`, `verdict` and `merge`. Without them, each agent uses the session's model.
+These keys are optional: `default`, `implement`, `review`, `fix`, `verdict` and `merge`. Without them, each agent uses the session's model, except the scripted `gh` steps (reading the PR's head, listing review comments, waiting for CI, collecting escalation facts, merging, labelling, removing the worktree), which run on the Bash-only `gh-runner` agent with Sonnet. A key set for their stage (`review`, `fix`, `verdict` or `merge`), or `default`, applies to them too.
 
 ## Drafting a missing config
 
