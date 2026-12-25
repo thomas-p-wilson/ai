@@ -14,9 +14,11 @@ plugins/ic/
   .claude-plugin/plugin.json        the plugin manifest (lists every skill folder)
   skills/<category>/.../<skill>/    one SKILL.md per skill, grouped by category
   agents/<agent>.md                 one file per subagent
-  workflows/<workflow>.js           multi-agent workflows (ic:factory-workflow)
+  workflows/<workflow>.js           multi-agent workflows (ic:factory-workflow), built from src/
   hooks/register.tsx, hooks/model.ts the factory card (a function-hooks module)
   types/index.d.ts, tests/          the card's state contract and its tests
+src/<workflow>/                     a workflow's TypeScript sources (escalation rules in src/factory-workflow/escalations/)
+bin/build-workflows.mjs             bundles src/ into plugins/ic/workflows/*.js
 bin/ralph.sh, bin/RALPH.md          the Ralph loop and its prompt
 ```
 
@@ -134,7 +136,7 @@ Skills that need to know who you are keep their config in `~/.local/claude/@inte
   - **Retries and limits:** a review lens that fails to post is re-run once. Every CI wait has a time limit (`ci.timeoutMinutes`, default 60).
   - **Batches:** any number of tickets can go in one run, and they start in order. A ticket blocked by another in the run waits for it to merge. Tickets that touch the same files run side by side; merges are serialised and each branch is updated first. A PR that conflicts with the default branch (at merge, or because CI won't run on it) goes back to the implementer to resolve, then through review again; one that still conflicts after two rounds goes to you. A ticket that already has an open PR (from an earlier run, or a `needs-human` PR you've dealt with) is picked up at review instead of being implemented again.
   - **Concurrency:** at most `concurrency.localChecks` (default 2) agents run local installs, tests or git hooks at once; `--local-checks N` overrides it per run. Reviews, CI waits and merges run alongside them.
-  - **Waiving escalation:** `--allow dependencies,migrations` lets PRs matching those escalation rules merge without you for that run only. Each waiver is still recorded in a PR comment and the run's report. `ci` and failed escalation checks can't be waived.
+  - **Waiving escalation:** `--waive dependencies,migrations` lets PRs matching those escalation rules merge without you for that run only, and `--waive all` does it for every rule that can be waived. Each waiver is still recorded in a PR comment and the run's report. `ci` and failed escalation checks can't be waived, even by `all`.
   - **The card:** under each run's Workflow row, a card lists every ticket, in implementation order, with five dots for its phase (implement, review, fix, verdict, merge), its current step, and merged, ready or needs human once it ends. A ticket that hasn't started yet shows five grey dots. **Details ›** (or `/factory-card`) opens a pane with every agent of the run. It follows the run's agents as they start and finish, and reads each one's ticket and step from its label (`implement #12`), so it needs a Claude Code version with function hooks.
   - **Config:** everything repo-specific comes from a committed `.claude/tickets.json` in the target repo: commands, conventions, worktree layout, worktree hooks (e.g. dropping a per-worktree test database before removal), the board (a GitHub Project, the repo's own board script, or none), eligibility rules, review lenses, escalation rules (matched in workflow code, not by an agent), merge method or label-only mode, models, the local-checks cap and the CI time limit. The repo and default branch are looked up. With no config it drafts one and stops. Reference: `plugins/ic/skills/execution/factory/config.md`; example: `tickets.example.json` next to it.
 
@@ -255,8 +257,9 @@ Anytime:
 - **Add a skill:** create `plugins/ic/skills/<category>/<skill>/SKILL.md`. Then add its folder to the `skills` list in `plugins/ic/.claude-plugin/plugin.json`, since nested category folders are only found through that list.
 - **Add an agent:** drop `plugins/ic/agents/<agent>.md` in; agents are found automatically.
 - **Add a workflow:** drop `plugins/ic/workflows/<name>.js` in; it's found automatically as `ic:<name>`. Inside it, refer to the plugin's agents as `ic:<agent>`.
+- **Change the factory workflow:** edit its TypeScript sources in `src/factory-workflow/` (each default escalation rule is its own file in `escalations/`, implementing the `Escalation` interface), then `npm ci` once and `npm run build`. The build bundles them into the single script the Workflow tool runs, `plugins/ic/workflows/factory-workflow.js`, which is committed so installs need no build step. Never edit that file by hand.
 - **Validate:** `claude plugin validate plugins/ic` checks the manifests and lists every skill and agent it finds.
-- **Test:** `tests/run.sh` runs every check: static checks (including that every skill is in `plugin.json` and the table above), and the factory-workflow, hooks (`claude plugin test plugins/ic`, the factory card), `ralph.sh` and `install.sh` suites, all against fakes. CI runs it on every push and PR.
+- **Test:** `tests/run.sh` runs every check: static checks (including that every skill is in `plugin.json` and the table above, that the workflow sources typecheck, and that the committed workflow matches them), and the factory-workflow, hooks (`claude plugin test plugins/ic`, the factory card), `ralph.sh` and `install.sh` suites, all against fakes. CI runs it on every push and PR.
 - **Release:** bump `version` in `plugin.json` and move `CHANGELOG.md`'s "Unreleased" entries under it. Installs from GitHub only update when the version changes. `CLAUDE.md` has the full rules for working on the repo.
 - **Try it:** with the local install, run `/reload-plugins` (or start a new session) to pick up changes. A session that started before a change keeps the old skills and agents.
 - **Document it:** add the skill to the [At a glance](#at-a-glance) table and its section above, and to the plugin `description` in both `plugin.json` and `.claude-plugin/marketplace.json` if it's a new area.
