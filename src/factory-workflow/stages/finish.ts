@@ -2,7 +2,7 @@
 
 import { local, PRIORITY, RATE_LIMIT_ATTEMPTS, serialised, withRetry } from '../agents'
 import { CFG } from '../config'
-import { boardSection, ciWait, code, fill, modelFor, ROOT_NOTE, worktree } from '../prompts'
+import { boardSection, ciWait, code, fill, modelFor, ROOT_NOTE, RUNNER, worktree } from '../prompts'
 import { BASE, REPO } from '../run-args'
 import { CLEANUP_SCHEMA, FINISH_SCHEMA } from '../schemas'
 import { settle, stop, type TicketState } from '../state'
@@ -27,7 +27,7 @@ async function cleanup(ticket: number, pr: number): Promise<string> {
         `Remove the worktree: git -C "$ROOT" worktree remove ${worktree(ticket)}. If git refuses because of modified or ` +
         `untracked files, list them in the summary and leave the worktree; never use --force. ` +
         `Never run other git commands in $ROOT's own checkout.`,
-      { ...modelFor('merge'), effort: 'low', phase: 'Merge', label: `clean up #${ticket}`, schema: CLEANUP_SCHEMA },
+      { agentType: RUNNER, ...modelFor('merge'), effort: 'low', phase: 'Merge', label: `clean up #${ticket}`, schema: CLEANUP_SCHEMA },
     )
   const clean = teardown.length ? await local(PRIORITY.cleanup, run) : await run()
   if (!clean) return 'Cleanup failed before reporting; the worktree may still exist.'
@@ -52,7 +52,7 @@ export async function finish(state: TicketState): Promise<TicketState> {
         waivedNote(state) +
         '\n' +
         `Do not merge, change code or move the board card. Return outcome "ready".`,
-      { ...modelFor('merge'), phase: 'Merge', label: `mark ready #${ticket}`, schema: FINISH_SCHEMA },
+      { agentType: RUNNER, ...modelFor('merge'), phase: 'Merge', label: `mark ready #${ticket}`, schema: FINISH_SCHEMA },
     )
     return stop(ticket, pr, 'ready', done?.summary ?? 'Marked ready; labelling may have failed.')
   }
@@ -94,7 +94,7 @@ export async function finish(state: TicketState): Promise<TicketState> {
         steps.map((s, i) => `${i + 1}. ${s}`).join('\n') +
         `\nReturn outcome "merged" only if gh pr view ${pr} ${ghRepo} --json state reports MERGED.` +
         (b.type === 'github-project' ? `\n\n${boardSection(ticket, ['done', 'show'])}` : ''),
-      { ...modelFor('merge'), phase: 'Merge', label: `merge #${ticket}`, schema: FINISH_SCHEMA },
+      { agentType: RUNNER, ...modelFor('merge'), phase: 'Merge', label: `merge #${ticket}`, schema: FINISH_SCHEMA },
     )
     if (!done) return stop(ticket, pr, 'needs-human', 'The merge agent failed before reporting; check whether the PR merged.')
     if (done.outcome === 'conflict') {

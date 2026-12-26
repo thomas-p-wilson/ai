@@ -8,7 +8,19 @@ export interface Lens {
   focus: string
 }
 
-export const DEFAULT_LENSES: readonly Lens[] = [
+interface BuiltInLens extends Lens {
+  /**
+   * An optional lens: off by default, and its focus is reviewed by this lens instead, so its concerns still get a
+   * reviewer without paying for one of their own. A repo turns it back on with `enabled: true`, `focus` or `append`.
+   */
+  foldInto?: string
+}
+
+/**
+ * The built-in lenses. Three run by default; performance and conventions rarely found anything blocking on their own
+ * (none and 1% of reviews respectively, against 7% for correctness), so they ride along with correctness and tests.
+ */
+export const BUILT_IN_LENSES: readonly BuiltInLens[] = [
   {
     key: 'correctness',
     focus:
@@ -23,6 +35,7 @@ export const DEFAULT_LENSES: readonly Lens[] = [
     key: 'performance',
     focus:
       'Performance: N+1 queries, missing indexes for new query shapes, unbounded result sets, work in hot paths or loops, blocking I/O, memory growth, and frontend bundle or render cost.',
+    foldInto: 'correctness',
   },
   {
     key: 'tests',
@@ -33,8 +46,45 @@ export const DEFAULT_LENSES: readonly Lens[] = [
     key: 'conventions',
     focus:
       'Project conventions: the docs and rules listed under Conventions, documentation updated where behaviour changed, out-of-scope problems filed as new issues rather than fixed inline, and untagged TODOs.',
+    foldInto: 'tests',
   },
 ]
+
+/**
+ * Applies the repo's review.lenses entries to the built-in lenses. An optional lens that is neither turned on nor
+ * disabled has its focus appended to the lens it folds into (when that lens runs).
+ */
+function resolveLenses(entries: unknown[], errors: string[]): Lens[] {
+  type Working = Lens & { on: boolean; disabled: boolean; foldInto?: string }
+  const lenses: Working[] = BUILT_IN_LENSES.map(l => ({ ...l, on: !l.foldInto, disabled: false }))
+  for (const [i, o] of entries.entries()) {
+    const path = `review.lenses[${i}]`
+    if (!isObj(o) || typeof o.key !== 'string' || !/^[a-z0-9-]+$/.test(o.key)) {
+      errors.push(`${path} needs a key of lowercase letters, digits and dashes`)
+      continue
+    }
+    const key = o.key
+    const lens = lenses.find(l => l.key === key)
+    if (o.enabled === false) {
+      if (lens) Object.assign(lens, { on: false, disabled: true })
+    } else if (typeof o.focus === 'string' && o.focus.trim()) {
+      if (lens) Object.assign(lens, { focus: o.focus, on: true, disabled: false })
+      else lenses.push({ key, focus: o.focus, on: true, disabled: false })
+    } else if (typeof o.append === 'string' && o.append.trim()) {
+      if (lens) Object.assign(lens, { focus: `${lens.focus} ${o.append}`, on: true, disabled: false })
+      else errors.push(`${path} appends to "${key}", which isn't a lens; use focus to add a new one`)
+    } else if (o.enabled === true && lens) {
+      Object.assign(lens, { on: true, disabled: false })
+    } else {
+      errors.push(`${path} needs focus, append, enabled: false${lens ? ' or enabled: true' : ''}`)
+    }
+  }
+  for (const l of lenses) {
+    const host = l.foldInto && !l.on && !l.disabled ? lenses.find(h => h.key === l.foldInto && h.on) : undefined
+    if (host) host.focus = `${host.focus} Also cover ${l.focus.charAt(0).toLowerCase()}${l.focus.slice(1)}`
+  }
+  return lenses.filter(l => l.on).map(({ key, focus }) => ({ key, focus }))
+}
 
 const KNOWN_SECTIONS = ['$schema', 'commands', 'conventions', 'worktrees', 'hooks', 'board', 'eligibility', 'review', 'escalation', 'merge', 'models', 'concurrency', 'ci']
 const MODEL_STAGES = ['default', 'implement', 'review', 'fix', 'verdict', 'merge'] as const
@@ -156,27 +206,7 @@ function resolveConfig(raw: unknown): Config {
   }
 
   const r = obj(root.review, 'review')
-  const lenses = DEFAULT_LENSES.map(l => ({ ...l }))
-  for (const [i, o] of list(r.lenses, 'review.lenses').entries()) {
-    const path = `review.lenses[${i}]`
-    if (!isObj(o) || typeof o.key !== 'string' || !/^[a-z0-9-]+$/.test(o.key)) {
-      errors.push(`${path} needs a key of lowercase letters, digits and dashes`)
-      continue
-    }
-    const key = o.key
-    const at = lenses.findIndex(l => l.key === key)
-    if (o.enabled === false) {
-      if (at >= 0) lenses.splice(at, 1)
-    } else if (typeof o.focus === 'string' && o.focus.trim()) {
-      if (at >= 0) lenses[at] = { key, focus: o.focus }
-      else lenses.push({ key, focus: o.focus })
-    } else if (typeof o.append === 'string' && o.append.trim()) {
-      if (at >= 0) lenses[at] = { key, focus: `${lenses[at]!.focus} ${o.append}` }
-      else errors.push(`${path} appends to "${key}", which isn't a lens; use focus to add a new one`)
-    } else {
-      errors.push(`${path} needs focus, append or enabled: false`)
-    }
-  }
+  const lenses = resolveLenses(list(r.lenses, 'review.lenses'), errors)
   if (lenses.length === 0) errors.push('review.lenses removes every lens; at least one must remain')
 
   const e = obj(root.escalation, 'escalation')

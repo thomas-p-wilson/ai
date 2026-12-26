@@ -3,7 +3,7 @@
 import { withRetry } from '../agents'
 import { CFG, type Lens } from '../config'
 import { SHA } from '../gate'
-import { code, modelFor, NS, projectSection } from '../prompts'
+import { code, modelFor, NS, projectSection, RUNNER } from '../prompts'
 import { REPO } from '../run-args'
 import { HEAD_SCHEMA, MARKERS_SCHEMA, REVIEW_SCHEMA, type ReviewResult } from '../schemas'
 import { stop, type TicketState } from '../state'
@@ -16,7 +16,7 @@ export async function review(state: TicketState): Promise<TicketState> {
     `Run exactly this and nothing else:\n` +
       `gh api repos/${REPO}/pulls/${pr} --jq '.head.sha + " " + .state'\n` +
       `Return the two words it printed, verbatim, as sha and state. If it exits non-zero, return sha "" and state "".`,
-    { ...modelFor('review'), effort: 'low', phase: 'Review', label: `head #${ticket}`, schema: HEAD_SCHEMA },
+    { agentType: RUNNER, ...modelFor('review'), effort: 'low', phase: 'Review', label: `head #${ticket}`, schema: HEAD_SCHEMA },
   )
   if (!head || head.rateLimited || !SHA.test(head.sha)) {
     return stop(ticket, pr, 'stopped', `Could not read PR #${pr}'s head commit, so it wasn't reviewed. Re-run /ic:factory ${ticket} to pick it up.`)
@@ -39,7 +39,7 @@ export async function review(state: TicketState): Promise<TicketState> {
         `gh api repos/${REPO}/issues/${pr}/comments --paginate --jq '.[].body | capture("<!-- pipeline-review:(?<k>[a-z0-9-]+) @(?<s>[0-9a-f]{40}) -->"; "g") | .k + "@" + .s'\n` +
         `Return every line it printed, verbatim, in markers (none is a valid answer when it exits 0). ` +
         `If it exits non-zero, set checked to false; never guess.`,
-      { ...modelFor('review'), effort: 'low', phase: 'Review', label: `verify comments #${ticket}`, schema: MARKERS_SCHEMA },
+      { agentType: RUNNER, ...modelFor('review'), effort: 'low', phase: 'Review', label: `verify comments #${ticket}`, schema: MARKERS_SCHEMA },
     )
   const allKeys = CFG.lenses.map(l => l.key)
   const byLens: Record<string, ReviewResult> = {}

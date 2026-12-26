@@ -1,7 +1,7 @@
 // 3. Fix: address findings and push (local checks), then wait for CI (GitHub only); repeat on CI failure
 
 import { local, PRIORITY, withRetry } from '../agents'
-import { boardSection, ciWait, code, modelFor, NS, projectSection } from '../prompts'
+import { boardSection, ciWait, code, modelFor, NS, projectSection, RUNNER } from '../prompts'
 import { BASE, REPO } from '../run-args'
 import { CI_SCHEMA, FIX_SCHEMA } from '../schemas'
 import { stop, type TicketState } from '../state'
@@ -16,13 +16,16 @@ export async function fix(state: TicketState): Promise<TicketState> {
     `Push your fixes and return; don't wait for CI, the workflow does. If you stop, say why in your summary, as a sentence a human can act on: the workflow labels the PR and posts your reason for a human.`
   const opts = { agentType: `${NS}ticket-implementer`, ...modelFor('fix'), phase: 'Fix' }
   const summaries: string[] = []
-  // With no findings and every lens posted, there's nothing to answer: go straight to CI.
+  // Nits stay in the review comments for a human reader; they never start a fix round on their own. With nothing above a
+  // nit and every lens posted, there's nothing to answer: go straight to CI.
+  const actionable = (state.findings ?? []).filter(f => f.severity !== 'nit').length
   let prompt: string | null =
-    (state.findings ?? []).length === 0 && (state.missingLenses ?? []).length === 0
+    actionable === 0 && (state.missingLenses ?? []).length === 0
       ? null
       : `Fix mode. Issue #${ticket}, PR #${pr}. The pipeline reviewers have posted their comments on head ${reviewedHead}: ` +
         `the ones whose marker line ends ${code(`@${reviewedHead} -->`)}. Pipeline review comments with any other head are from ` +
-        `earlier rounds; ignore them. Address the current ones, following your instructions.${tail}`
+        `earlier rounds; ignore them. Address their blocking and should-fix findings, following your instructions; leave ` +
+        `the nits.${tail}`
   for (let round = 1; round <= CI_ATTEMPTS; round++) {
     if (prompt) {
       const p = prompt
@@ -43,7 +46,7 @@ export async function fix(state: TicketState): Promise<TicketState> {
         `(if it prints unknown, wait 10 seconds and run it again, up to 3 times) and set conflicting true only if it printed dirty.\n` +
         `4. Otherwise return green false and, for each failing check, its name and a short summary of why it failed: ` +
         `read gh run view <run-id> --repo ${REPO} --log-failed and quote the decisive lines (error, failing test, file:line).`,
-      { ...modelFor('fix'), effort: 'low', phase: 'Fix', label: `ci #${ticket}${round > 1 ? ` (${round})` : ''}`, schema: CI_SCHEMA },
+      { agentType: RUNNER, ...modelFor('fix'), effort: 'low', phase: 'Fix', label: `ci #${ticket}${round > 1 ? ` (${round})` : ''}`, schema: CI_SCHEMA },
     )
     // If CI couldn't be read, carry on: the verdict checks CI itself and blocks unless it is green.
     if (!ci || ci.rateLimited || ci.green) return { ...state, fix: summaries.join(' ') }

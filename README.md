@@ -2,7 +2,7 @@
 
 A Claude Code plugin marketplace, **intellect-collective**, with one plugin, **ic**. The plugin has:
 - skills for the feature pipeline, daily briefs, ticket work and test audits;
-- seven subagents;
+- eight subagents;
 - the `factory-workflow` workflow;
 - a hooks module that draws a live card under each factory run.
 
@@ -131,7 +131,7 @@ Skills that need to know who you are keep their config in `~/.local/claude/@inte
 
   It never pushes unless you ask.
 - **factory** — Implements, reviews and merges the given tickets autonomously (`/ic:factory 190 204`) via the `ic:factory-workflow` workflow. It's user-invoked only, since it merges.
-  - **The pipeline:** one per ticket, each in its own worktree. Claim → implement → one adversarial reviewer per lens → fix → wait for CI, re-fixing on failure → verdict, which also reviews any commits made after the review → a serialised merge of exactly the commit the verdict judged → cleanup. A merge conflict sends the ticket back through review once the implementer has resolved it.
+  - **The pipeline:** one per ticket, each in its own worktree. Claim → implement → one adversarial reviewer per lens (`correctness`, `security` and `tests` by default) → fix (skipped when the reviews found only nits) → wait for CI, re-fixing on failure → verdict, which also reviews any commits made after the review → a serialised merge of exactly the commit the verdict judged → cleanup. A merge conflict sends the ticket back through review once the implementer has resolved it.
   - **Escalation:** whatever stage stops a PR (the implementer, a fix, a conflict it couldn't resolve, CI that never finishes, the verdict, a failed merge), the PR gets a `needs-human` label and one comment listing why.
   - **Retries and limits:** a review lens that fails to post is re-run once. Every CI wait has a time limit (`ci.timeoutMinutes`, default 60).
   - **Batches:** any number of tickets can go in one run, and they start in order. A ticket blocked by another in the run waits for it to merge. Tickets that touch the same files run side by side; merges are serialised and each branch is updated first. A PR that conflicts with the default branch (at merge, or because CI won't run on it) goes back to the implementer to resolve, then through review again; one that still conflicts after two rounds goes to you. A ticket that already has an open PR (from an earlier run, or a `needs-human` PR you've dealt with) is picked up at review instead of being implemented again.
@@ -199,7 +199,7 @@ ralph [N] [--tool claude|amp] [--iteration-timeout MIN] [--prompt FILE]
 
 ## Agents
 
-Subagent roles in `plugins/ic/agents/`, available as `ic:architect`, `ic:critic`, `ic:developer`, `ic:tester`, `ic:ticket-implementer`, `ic:pr-reviewer` and `ic:pr-verdict`. They take their input from the prompt and work in any project, using its own conventions and commands.
+Subagent roles in `plugins/ic/agents/`, available as `ic:architect`, `ic:critic`, `ic:developer`, `ic:tester`, `ic:ticket-implementer`, `ic:pr-reviewer`, `ic:pr-verdict` and `ic:gh-runner`. They take their input from the prompt and work in any project, using its own conventions and commands.
 
 `/ic:build` runs these four in order:
 
@@ -208,17 +208,18 @@ Subagent roles in `plugins/ic/agents/`, available as `ic:architect`, `ic:critic`
 - **developer** — Implements an agreed design on a feature branch (never the default branch), adds the tests the design's test plan names, runs the project's own test/type/lint commands, and commits using the repo's normal git config (no bypassing signing or hooks). Never pushes. Stops with `BLOCKED` if the design turns out to be wrong, instead of working around it.
 - **tester** — Starts or finds the running app, drives the changed flows through their real interfaces (HTTP, CLI, UI) with test credentials, validates the resulting state at every layer, and opens its report with `VERDICT: PASS`, `FAIL` or `PARTIAL`. Never edits code or commits; removes the test data it created, and lists what it couldn't.
 
-The other three are the `factory-workflow` workflow's roles, and their descriptions tell Claude not to use them for anything else. The workflow puts the repo's commands, conventions and board steps in their prompts:
+The other four are the `factory-workflow` workflow's roles, and their descriptions tell Claude not to use them for anything else. The workflow puts the repo's commands, conventions and board steps in their prompts:
 
 - **ticket-implementer** — Works in one of five modes:
   - implement: claims one issue (assigns it), reads it and any design document it links, implements it in its worktree and opens a PR;
   - resume: picks up an existing PR and its worktree, resolving any merge conflicts with the default branch first;
-  - fix: answers every review finding;
+  - fix: fixes or declines every blocking and should-fix review finding, leaving nits for a human reader;
   - CI: fixes the failing checks the workflow reports;
   - conflict: merges the default branch into the PR's branch (never a rebase or force-push) and resolves the conflicts so both sides' changes survive, or stops when that means choosing one design over the other.
 
   It pushes and returns; the workflow waits for CI. It commits with the repo's normal git config.
 - **pr-reviewer** — Reviews a PR through one lens, read-only (no local test runs), and posts one marked comment (`<!-- pipeline-review:<lens> @<head sha> -->`), which the workflow verifies for the head it reviewed. Re-run, it edits its comment rather than posting a second.
+- **gh-runner** — Runs the workflow's scripted `gh` and `git` steps (reading a PR's head, waiting for CI, listing comments and labels, merging, labelling, removing a worktree) with Bash alone and Sonnet, so those steps don't carry every tool in your session.
 - **pr-verdict** — Judges CI, how findings were resolved, and acceptance criteria. It reviews any commits pushed after the reviews, and names the commit it judged, which is the only one the workflow will merge. The workflow's own gate has the final say, and it checks escalation rules itself.
 
 ## Usage ordering
